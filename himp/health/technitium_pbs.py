@@ -7,6 +7,8 @@ import json
 import os
 import re
 import stat
+import subprocess
+import sys
 from time import monotonic
 from urllib.parse import quote, urlencode
 
@@ -170,3 +172,46 @@ def attach_pbs(document, current_bindings, config, *, fetch=snapshots, now=None)
             evidence["reason"] = "transport_unavailable"
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             evidence["reason"] = "invalid_evidence"
+
+def collect_pbs(document, bindings, config_path, timeout):
+    """Keep DNS evidence publishable even when the PBS worker is unavailable."""
+    if timeout <= 0:
+        reason = "collection_deadline"
+    else:
+        try:
+            worker = subprocess.run(
+                [sys.executable, "-m", "himp.health.technitium_pbs"],
+                input=json.dumps([document, bindings, config_path]),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                timeout=timeout, check=False,
+            )
+            if worker.returncode == 0:
+                return json.loads(worker.stdout)
+            reason = "invalid_configuration_or_worker_failure"
+        except subprocess.TimeoutExpired:
+            reason = "collection_deadline"
+        except (OSError, ValueError, RecursionError):
+            reason = "worker_unavailable"
+    for row in document["hosts"]:
+        capacity = row.get("report", {}).get("capacity")
+        if isinstance(capacity, dict):
+            capacity["pbs_backup"] = {
+                "status": "UNKNOWN", "reason": reason,
+                "collected_at": datetime.now(UTC).isoformat(),
+                "restore_verification": "UNKNOWN", "backup_job": "UNKNOWN",
+            }
+    return document
+
+
+def main():
+    try:
+        document, bindings, path = json.load(sys.stdin)
+        attach_pbs(document, bindings, private_config(path))
+        json.dump(document, sys.stdout)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -161,3 +161,62 @@ def test_private_pbs_config_rejects_symlinks_and_public_permissions(tmp_path):
     with pytest.raises(OSError):
         private_config(link)
     assert private_config(config) == {}
+
+
+def test_retention_atomic_publication_preserves_prior_file_on_failed_rename(tmp_path, monkeypatch):
+    tool = Path(__file__).resolve().parents[1] / "tools" / "technitium-retention-evidence.py"
+    write_status = runpy.run_path(str(tool))["write_status"]
+    status = tmp_path / "status.json"
+    status.write_text('{"prior": true}')
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+
+    def fail_rename(source, destination, **kwargs):
+        assert status.read_text() == '{"prior": true}'
+        assert json.loads((tmp_path / source).read_text()) == {"new": True}
+        assert destination == "status.json"
+        raise OSError("injected rename failure")
+
+    monkeypatch.setattr(os, "rename", fail_rename)
+    try:
+        with pytest.raises(OSError):
+            write_status(fd, {"new": True})
+    finally:
+        os.close(fd)
+    assert status.read_text() == '{"prior": true}'
+    assert list(tmp_path.iterdir()) == [status]
+
+
+def test_pbs_total_deadline_keeps_dns_report_and_clears_old_backup_success(tmp_path, monkeypatch):
+    from time import monotonic
+    from himp.health.technitium_pbs import collect_pbs
+
+    # Delay DNS in the actual worker process, before socket timeouts take effect.
+    (tmp_path / "sitecustomize.py").write_text(
+        "import socket, time\n"
+        "def stalled(*args, **kwargs):\n"
+        "    time.sleep(30)\n"
+        "socket.getaddrinfo = stalled\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    identity = {"host_id": "resolver-id", "incarnation": 1}
+    config = tmp_path / "pbs.json"
+    config.write_text(json.dumps({
+        "bindings": [dict(identity, hostname="resolver", ip="192.0.2.1",
+                          scope="standalone", node="pve", server="pbs.example",
+                          namespace="standalone", datastore="primary",
+                          backup_type="ct", backup_id="600", owner="test")],
+        "servers": {"pbs.example": {"token_id": "test", "secret": "unused"}},
+    }))
+    config.chmod(0o600)
+    document = {"hosts": [dict(
+        hostname="resolver", host_identity=identity, health={"status": "HEALTHY"},
+        report={"capacity": {"pbs_backup": {"status": "HEALTHY"}}},
+    )]}
+    start = monotonic()
+    observed = collect_pbs(document, {"resolver": dict(identity, ip="192.0.2.1")}, str(config), 1)
+    assert monotonic() - start < 5
+    host, = observed["hosts"]
+    assert host["health"]["status"] == "HEALTHY"
+    backup = host["report"]["capacity"]["pbs_backup"]
+    assert backup["status"] == "UNKNOWN"
+    assert backup["reason"] == "collection_deadline"

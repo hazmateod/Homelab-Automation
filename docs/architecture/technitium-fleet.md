@@ -73,3 +73,15 @@ PBS collection is opt-in via `HIMP_TECHNITIUM_PBS_CONFIG` pointing at a controll
 The file has `servers` keyed by configured PBS DNS name, with `token_id` and `secret` for each server. Each entry in `bindings` is an operator-approved enrollment with `hostname`, `ip`, HIMP `host_id` and `incarnation`, Proxmox `scope` and `node`, plus `server`, `datastore`, `namespace` (empty string for root), `backup_type` (currently ct), string `backup_id`, PBS group `owner`, UTC `not_before`, and integer `warning_hours` and `critical_hours`. Establish `not_before` from authenticated ownership or enrollment evidence to prevent attributing snapshots from a reused group to a replacement container. Duplicate storage groups are ambiguous even across different Proxmox environments. Set `policy: not_configured` only for independently verified absence of backup policy. Thresholds must reflect each fleet's approved schedule and grace period. No fleet-wide freshness SLA is assumed.
 
 The snapshot endpoint returns the snapshot timestamp, not a separate job completion timestamp. The collector uses manifest-backed snapshot listings with a matching group owner. Failed snapshot verification is emitted independently. Proxmox backup-job history and test-restore results remain UNKNOWN until independently scoped sources are integrated. An old snapshot can warn or become critical by age, but snapshot listings alone cannot prove a failed scheduled job or a successful restore.
+
+The isolated rollout test uses a Linux user and mount namespace, a chroot with a read-only system-tool mount, and disposable logs:
+
+```sh
+sandbox=$(mktemp -d)
+unshare -Urm bash tests/technitium-retention-rollout.sh \
+  "$sandbox" "$PWD/tools/technitium-retention-evidence.py"
+```
+
+A malformed retention history stops the writer before the reviewed retention program runs. Preserve the invalid file for investigation and restore a verified record or initialize an empty record during approved recovery.
+
+The controller runs optional PBS collection in a separate worker with a 20-second subprocess deadline, capped by the remaining health execution budget when supplied. Startup, DNS, TLS, headers, and body reads all consume that budget. A timeout or worker failure leaves PBS evidence UNKNOWN and preserves the current DNS and capacity report.

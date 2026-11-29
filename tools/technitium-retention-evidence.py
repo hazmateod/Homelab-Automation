@@ -62,16 +62,45 @@ def write_status(dirname, record):
             pass
 
 
+def load_status(dirname):
+    try:
+        record = json.loads(read_file(dirname, "status.json", 16384))
+    except FileNotFoundError:
+        return {"version": 1, "attempts": [], "last_success": None}
+    if type(record) is not dict or record.get("version") != 1:
+        raise ValueError("invalid retention record version")
+    rows = record["attempts"]
+    if type(rows) is not list or len(rows) > 15:
+        raise ValueError("invalid retention history")
+    success = record["last_success"]
+    for row in [*rows, *([success] if success is not None else [])]:
+        if type(row) is not dict or type(row.get("started_at")) is not str:
+            raise ValueError("invalid retention attempt")
+        started = datetime.fromisoformat(row["started_at"])
+        if started.utcoffset() is None:
+            raise ValueError("retention attempt timezone missing")
+        code = row.get("exit_code")
+        status = row.get("status")
+        if status == "running" and row is not success and code is None and row.get("completed_at") is None:
+            continue
+        if type(code) is not int or status != ("success" if code == 0 else "failed"):
+            raise ValueError("invalid retention outcome")
+        if datetime.fromisoformat(row["completed_at"]) < started:
+            raise ValueError("invalid retention timestamps")
+        if row is success and code != 0:
+            raise ValueError("invalid retention success")
+    if rows and rows[-1].get("status") == "success" and rows[-1] != success:
+        raise ValueError("inconsistent retention success")
+    return record
+
+
 def run(dirname, program, expected):
     lock = os.open("lock", os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                    0o600, dir_fd=dirname)
     try:
         trusted(os.fstat(lock), stat.S_ISREG)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            old = json.loads(read_file(dirname, "status.json", 16384))
-        except FileNotFoundError:
-            old = {"version": 1, "attempts": [], "last_success": None}
+        old = load_status(dirname)
         started = datetime.now(UTC).isoformat()
         history = old["attempts"][-14:]
         attempt = {"started_at": started, "completed_at": None, "exit_code": None,
