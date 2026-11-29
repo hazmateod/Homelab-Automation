@@ -156,6 +156,8 @@ def technitium_capacity_report(disk, directories, ages, job, observed_at):
             size, available, percent, inodes, free_inodes, inode_percent = (
                 _count(value.removesuffix("%")) for value in fields
             )
+            block_status = _resource_severity(size, available, percent)
+            inode_status = _resource_severity(inodes, free_inodes, inode_percent, exact=True)
             report["root"] = {
                 "total_bytes": size * 1024 if size is not None else None,
                 "available_bytes": available * 1024 if available is not None else None,
@@ -163,7 +165,12 @@ def technitium_capacity_report(disk, directories, ages, job, observed_at):
                 "total_inodes": inodes,
                 "available_inodes": free_inodes,
                 "used_inode_percent": inode_percent,
-                "severity": _capacity_severity(percent),
+                "block_severity": block_status,
+                "inode_severity": inode_status,
+                "severity": max(
+                    (block_status, inode_status),
+                    key=("healthy", "unknown", "warning", "critical").index,
+                ),
             }
     labels = {
         "/var/log/technitium/dns": "query_log_bytes",
@@ -189,9 +196,14 @@ def technitium_capacity_report(disk, directories, ages, job, observed_at):
     return report
 
 
-def _capacity_severity(percent):
-    if percent is None:
+def _resource_severity(total, available, percent, *, exact=False):
+    if (
+        not total or available is None or available > total or percent is None
+        or (exact and percent != (100 * (total - available) + total - 1) // total)
+    ):
         return "unknown"
+    if available == 0:
+        return "critical"
     if percent >= 90:
         return "critical"
     if percent >= 80:

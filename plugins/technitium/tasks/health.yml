@@ -29,7 +29,8 @@
       status: >-
         {{
           'CRITICAL' if disk_severity == 'critical' or failures or (not technitium_active_units and evidence.installed)
-          else 'WARNING' if disk_severity != 'healthy' or restart_loop or evidence.service_state.duplicate_enabled or evidence.service_state.errors or 'unknown' in outcomes
+          else 'WARNING' if disk_severity == 'warning' or restart_loop or evidence.service_state.duplicate_enabled or evidence.service_state.errors or 'unknown' in outcomes
+          else 'UNKNOWN' if disk_severity == 'unknown'
           else 'HEALTHY' if technitium_active_units and 'ok' in outcomes
           else 'WARNING'
         }}

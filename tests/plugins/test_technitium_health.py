@@ -323,3 +323,25 @@ def test_capacity_boundaries_and_retention_evidence(percent, severity):
     assert report["last_successful_retention"] is None
     assert report["pbs_backup"] == "unknown"
     assert report["restore_verification"] == "unknown"
+
+
+@pytest.mark.parametrize(("sample", "severity"), [
+    ("1000 500 44% 1000 0 100%", "critical"),
+    ("1000 0 44% 1000 950 5%", "critical"),
+    ("1000 -1 44% 1000 950 5%", "unknown"),
+    ("1000 500 44% 1000 -1 5%", "unknown"),
+    ("1000 500 44% 1000 0 5%", "unknown"),
+    ("1000 1001 44% 1000 950 5%", "unknown"),
+    ("1000 - 44% 1000 0 100%", "critical"),
+    ("1000 150 85% 1000 150 85%", "warning"),
+    ("1000 500 44% 1000 950 5%", "healthy"),
+    ("malformed", "unknown"),
+    ("", "unknown"),
+])
+def test_capacity_reconciles_block_and_inode_evidence(sample, severity):
+    from playbooks.filter_plugins.technitium_health import technitium_capacity_report
+
+    result = technitium_capacity_report(
+        {"rc": 0, "stdout": "header\n" + sample}, [], {}, {}, "2026-11-29T00:00:00Z",
+    )
+    assert result["root"].get("severity", "unknown") == severity
