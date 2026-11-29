@@ -211,6 +211,63 @@ def _resource_severity(total, available, percent, *, exact=False):
     return "healthy"
 
 
+def technitium_retention_state(result, expected, observed_at, eligible, wrapper=None):
+    state = {"retention_execution": "UNKNOWN", "last_successful_retention": None,
+             "retention_attempt": None, "retention_config_drift": None}
+    if result.get("rc") != 0 or not expected or len(result.get("stdout", "")) > 16384:
+        return state
+    try:
+        record = json.loads(result["stdout"])
+        rows = record["attempts"]
+        if record["version"] != 1 or not isinstance(rows, list) or len(rows) > 15:
+            return state
+        now = datetime.fromisoformat(observed_at)
+        success = record["last_success"]
+        if not rows:
+            if success is None:
+                state["retention_execution"] = "NEVER_RUN"
+            return state
+
+        def completed(row):
+            finished = datetime.fromisoformat(row["completed_at"])
+            started = datetime.fromisoformat(row["started_at"])
+            code = row["exit_code"]
+            if not started <= finished <= now or type(code) is not int:
+                raise ValueError("invalid retention execution")
+            if row["status"] != ("success" if code == 0 else "failed"):
+                raise ValueError("incoherent retention execution")
+            return finished
+
+        latest = rows[-1]
+        finished = completed(latest)
+        if success is not None:
+            successful_at = completed(success)
+            if success["exit_code"] != 0 or successful_at > finished:
+                return state
+        if latest["exit_code"] == 0 and success != latest:
+            return state
+        drift = (
+            latest.get("program_sha256") != expected
+            or record.get("current_program_sha256") != expected
+            or (wrapper is not None and record.get("current_wrapper_sha256") != wrapper)
+        )
+        state["retention_config_drift"] = drift
+        if success and success.get("program_sha256") == expected:
+            state["last_successful_retention"] = success["completed_at"]
+        state["retention_attempt"] = {
+            "completed_at": latest["completed_at"], "exit_code": latest["exit_code"],
+        }
+        if drift or latest["exit_code"]:
+            state["retention_execution"] = "FAILED"
+        elif eligible is False or (now - finished).total_seconds() >= 36 * 3600:
+            state["retention_execution"] = "STALE"
+        elif eligible is True:
+            state["retention_execution"] = "SUCCESS"
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+    return state
+
+
 def technitium_capacity_trend(capacity, previous_json, identity, observed_at, policy):
     """Compare only fresh capacity observations for the same bound host."""
     root = dict(capacity["root"])
@@ -292,6 +349,8 @@ def technitium_capacity_trend(capacity, previous_json, identity, observed_at, po
         for field, delta in grows.items():
             if delta is not None and delta * 3600 >= rapid_growth * elapsed:
                 alerts.append(f"rapid_growth_{field}")
+    if capacity.get("retention_execution") in {"FAILED", "STALE", "NEVER_RUN"}:
+        alerts.append("retention_execution_" + capacity["retention_execution"].lower())
     oldest = capacity.get("oldest_log_age_days")
     if type(oldest) is int and oldest >= 92:
         alerts.append("retention_over_grace_period")
@@ -328,6 +387,7 @@ class FilterModule:
             "technitium_units": technitium_units,
             "technitium_restart_warning": technitium_restart_warning,
             "technitium_restart_trend": technitium_restart_trend,
+            "technitium_retention_state": technitium_retention_state,
             "technitium_capacity_report": technitium_capacity_report,
             "technitium_capacity_trend": technitium_capacity_trend,
             "technitium_dns_result": technitium_dns_result,

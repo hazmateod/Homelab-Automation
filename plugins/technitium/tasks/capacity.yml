@@ -106,3 +106,32 @@
             if technitium_daily_jobs.rc == 0 else none
         })
       }}
+
+- name: Read durable retention evidence when an approved instrumentation digest is configured
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../tools/technitium-retention-evidence.py read"
+    executable: /usr/bin/python3
+  when: technitium_retention_program_sha256 is defined
+  register: technitium_retention_evidence
+  ignore_unreachable: true
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Stop capacity collection when transport disappears
+  ansible.builtin.fail:
+    msg: HIMP health transport unavailable
+  when: technitium_retention_evidence.unreachable | default(false)
+
+- name: Record bounded retention execution state
+  ansible.builtin.set_fact:
+    technitium_capacity: >-
+      {{
+        technitium_capacity | combine(
+          technitium_retention_evidence | technitium_retention_state(
+            technitium_retention_program_sha256 | default(none),
+            homelab_report.plugins.technitium.observed_at,
+            technitium_capacity.retention_daily_eligible,
+            technitium_retention_wrapper_sha256 | default(none)))
+      }}
+  no_log: true

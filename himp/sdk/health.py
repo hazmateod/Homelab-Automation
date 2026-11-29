@@ -143,6 +143,18 @@ class PluginHealthRunner:
                     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
                         failure = "artifact_invalid"
 
+            pbs_config = os.environ.get("HIMP_TECHNITIUM_PBS_CONFIG")
+            if failure is None and plugin.id == "technitium" and pbs_config:
+                from himp.health.technitium_pbs import attach_pbs, private_config
+
+                try:
+                    document = report.metadata.data
+                    attach_pbs(document, bindings, private_config(pbs_config))
+                    artifact.write_text(json.dumps(document), encoding="utf-8")
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    result.add_warning("PBS evidence unavailable: invalid configuration or publication.")
+                    failure = "pbs_evidence_unavailable"
+
             failure = attempts.finish(
                 plugin.id, result.health_attempt_id, failure,
                 None if failure else artifact, destination,
