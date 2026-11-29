@@ -211,6 +211,112 @@ def _resource_severity(total, available, percent, *, exact=False):
     return "healthy"
 
 
+def technitium_capacity_trend(capacity, previous_json, identity, observed_at, policy):
+    """Compare only fresh capacity observations for the same bound host."""
+    root = dict(capacity["root"])
+    baseline = None
+    elapsed = None
+    if identity:
+        try:
+            matching = [
+                row["report"] for row in json.loads(previous_json)["hosts"]
+                if row.get("host_identity") == identity
+            ]
+            if len(matching) == 1:
+                old = matching[0]
+                elapsed = (
+                    datetime.fromisoformat(observed_at) - datetime.fromisoformat(old["observed_at"])
+                ).total_seconds()
+                if 0 < elapsed <= 86400:
+                    candidate = old.get("capacity")
+                    if isinstance(candidate, dict) and isinstance(candidate.get("root"), dict):
+                        baseline = candidate
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            pass
+
+    old_root = (baseline or {}).get("root", {})
+    elapsed = elapsed if baseline else None
+    grows = {}
+    for field in ("query_log_bytes", "local_backup_bytes"):
+        current, prior = capacity[field], (baseline or {}).get(field)
+        grows[field] = current - prior if type(current) is int and type(prior) is int else None
+    free = root.get("available_bytes")
+    if root.get("total_bytes") == old_root.get("total_bytes"):
+        prior = old_root.get("available_bytes")
+        grows["root_used_bytes"] = prior - free if type(prior) is int and type(free) is int else None
+    else:
+        grows["root_used_bytes"] = None
+
+    def configured(name, default=None):
+        value = policy.get(name, default)
+        if value is None:
+            return None
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"Invalid Technitium capacity policy: {name}")
+        return value
+
+    warning = configured("warning_percent", 80)
+    critical = configured("critical_percent", 90)
+    hysteresis = configured("hysteresis_points", 2)
+    low_free = configured("low_free_bytes")
+    rapid_growth = configured("rapid_growth_bytes_per_hour")
+    if None in (hysteresis, warning, critical) or not 0 < hysteresis < warning < critical <= 100:
+        raise ValueError("Invalid Technitium capacity threshold ordering")
+
+    severities = []
+    for prefix, percent in (("block", "used_percent"), ("inode", "used_inode_percent")):
+        status = root.get(f"{prefix}_severity", "unknown")
+        if status == "unknown":
+            severities.append(status)
+            continue
+        used = root[percent]
+        prior = old_root.get(f"{prefix}_policy_severity")
+        available = root["available_bytes" if prefix == "block" else "available_inodes"]
+        if available == 0 or used >= critical or (prior == "critical" and used >= critical - hysteresis):
+            status = "critical"
+        elif used >= warning or (prior in {"critical", "warning"} and used >= warning - hysteresis):
+            status = "warning"
+        else:
+            status = "healthy"
+        root[f"{prefix}_policy_severity"] = status
+        severities.append(status)
+
+    alerts = [
+        f"{prefix}_capacity_{status}"
+        for prefix, status in zip(("block", "inode"), severities)
+        if status in {"warning", "critical"}
+    ]
+    if low_free is not None and type(free) is int and free < low_free:
+        alerts.append("low_free_space")
+    if rapid_growth is not None and elapsed:
+        for field, delta in grows.items():
+            if delta is not None and delta * 3600 >= rapid_growth * elapsed:
+                alerts.append(f"rapid_growth_{field}")
+    oldest = capacity.get("oldest_log_age_days")
+    if type(oldest) is int and oldest >= 92:
+        alerts.append("retention_over_grace_period")
+    if capacity.get("retention_daily_eligible") is False:
+        alerts.append("retention_job_not_daily_eligible")
+    if capacity.get("local_backup_daily_eligible") is True:
+        alerts.append("local_backup_job_daily_eligible")
+    if (grows["local_backup_bytes"] or 0) > 0:
+        alerts.append("local_backup_footprint_growing")
+    previous_alerts = (baseline or {}).get("alerts")
+    if not isinstance(previous_alerts, list):
+        previous_alerts = []
+    severity = max(
+        (*severities, "warning" if alerts else "healthy"),
+        key=("healthy", "unknown", "warning", "critical").index,
+    )
+    return {
+        **capacity,
+        "root": dict(root, severity=severity),
+        "growth": {"elapsed_seconds": elapsed, **grows},
+        "alerts": alerts,
+        "new_alerts": [alert for alert in alerts if alert not in previous_alerts],
+    }
+
+
 def technitium_restart_warning(deltas):
     """Warn on three additional restarts during a comparable sample window."""
     return any(sample["delta"] >= 3 for sample in deltas.values())
@@ -223,5 +329,6 @@ class FilterModule:
             "technitium_restart_warning": technitium_restart_warning,
             "technitium_restart_trend": technitium_restart_trend,
             "technitium_capacity_report": technitium_capacity_report,
+            "technitium_capacity_trend": technitium_capacity_trend,
             "technitium_dns_result": technitium_dns_result,
         }

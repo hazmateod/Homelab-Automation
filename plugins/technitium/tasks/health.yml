@@ -14,6 +14,18 @@
       }}
   no_log: true
 
+- name: Evaluate capacity policy against the previous verified sample
+  vars:
+    previous: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../reports/health/technitium.json', errors='ignore') | default('', true) }}"
+  ansible.builtin.set_fact:
+    technitium_capacity: >-
+      {{
+        technitium_capacity | technitium_capacity_trend(
+          previous, health_identity | default(none), homelab_report.plugins.technitium.observed_at,
+          technitium_capacity_policy | default({}))
+      }}
+  no_log: true
+
 - name: Classify Technitium health evidence
   vars:
     disk_severity: "{{ technitium_capacity.root.severity | default('unknown') }}"
@@ -42,6 +54,7 @@
           + (['DNS probe evidence unavailable'] if 'unknown' in outcomes else [])
           + (['At least three restarts in fifteen minutes'] if restart_loop else [])
           + (['Root filesystem usage: ' ~ disk_severity] if disk_severity != 'healthy' else [])
+          + (technitium_capacity.alerts | default([]))
           + (['Systemd evidence incomplete'] if evidence.service_state.errors else [])
         }}
 

@@ -345,3 +345,70 @@ def test_capacity_reconciles_block_and_inode_evidence(sample, severity):
         {"rc": 0, "stdout": "header\n" + sample}, [], {}, {}, "2026-11-29T00:00:00Z",
     )
     assert result["root"].get("severity", "unknown") == severity
+
+
+def test_capacity_growth_hysteresis_and_deduplication():
+    import json
+    from playbooks.filter_plugins.technitium_health import (
+        technitium_capacity_report, technitium_capacity_trend,
+    )
+
+    binding = {"host_id": "server", "incarnation": 1}
+    policy = {"low_free_bytes": 200_000, "rapid_growth_bytes_per_hour": 30_000}
+
+    def collect(used, free, time, previous=""):
+        report = technitium_capacity_report(
+            {"rc": 0, "stdout": f"header\n1000 {free} {used}% 1000 950 5%"},
+            [], {}, {}, time,
+        )
+        return technitium_capacity_trend(report, previous, binding, time, policy)
+
+    start = "2026-11-29T00:00:00Z"
+    original = collect(90, 100, start)
+    assert original["root"]["severity"] == "critical"
+    assert original["new_alerts"] == ["block_capacity_critical", "low_free_space"]
+
+    def artifact(capacity, time, identity=binding):
+        return json.dumps({"hosts": [{
+            "host_identity": identity, "report": {"observed_at": time, "capacity": capacity},
+        }]})
+
+    previous = artifact(original, start)
+    retained = collect(88, 120, "2026-11-29T01:00:00Z", previous)
+    assert retained["root"]["severity"] == "critical"
+    assert retained["new_alerts"] == []
+    growth = collect(94, 60, "2026-11-29T01:00:00Z", previous)
+    assert growth["growth"]["root_used_bytes"] == 40960
+    assert growth["new_alerts"] == ["rapid_growth_root_used_bytes"]
+    recovered = collect(76, 240, "2026-11-29T01:00:00Z", previous)
+    assert recovered["root"]["severity"] == "healthy"
+    assert recovered["alerts"] == []
+    stale = collect(88, 120, "2026-11-30T01:00:00Z", previous)
+    assert stale["root"]["severity"] == "warning"
+    assert stale["growth"]["root_used_bytes"] is None
+    replaced = collect(88, 120, "2026-11-29T01:00:00Z",
+                       artifact(original, start, {"host_id": "server", "incarnation": 2}))
+    assert replaced["root"]["severity"] == "warning"
+    assert replaced["growth"]["root_used_bytes"] is None
+
+
+def test_retention_drift_and_daily_backup_eligibility_are_independent_of_success():
+    from playbooks.filter_plugins.technitium_health import (
+        technitium_capacity_report, technitium_capacity_trend,
+    )
+
+    observed_at = "2026-11-29T00:00:00Z"
+    report = technitium_capacity_report(
+        {"rc": 0, "stdout": "header\n1000 500 44% 1000 950 5%"},
+        [], {}, {"exists": True, "isreg": True, "executable": True}, observed_at,
+    )
+    report.update(oldest_log_age_days=92, retention_daily_eligible=False,
+                  local_backup_daily_eligible=True)
+    result = technitium_capacity_trend(report, "", None, observed_at, {})
+    assert result["root"]["severity"] == "warning"
+    assert result["alerts"] == [
+        "retention_over_grace_period", "retention_job_not_daily_eligible",
+        "local_backup_job_daily_eligible",
+    ]
+    assert result["last_successful_retention"] is None
+    assert result["pbs_backup"] == "unknown"
