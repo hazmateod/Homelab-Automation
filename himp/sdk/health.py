@@ -118,7 +118,7 @@ class PluginHealthRunner:
                         "himp_require_technitium_ssh": True,
                         "himp_health_disabled_hosts": sorted(disabled),
                     })])
-                    options["env"] = {**os.environ, "LC_ALL": "C"}
+                    options["env"] = {**os.environ, "LC_ALL": "C.UTF-8"}
                 process = subprocess.run(command, check=False, timeout=timeout, **options)
                 result.return_code = process.returncode
                 if process.returncode:
