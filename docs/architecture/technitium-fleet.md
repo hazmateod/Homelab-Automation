@@ -85,3 +85,14 @@ unshare -Urm bash tests/technitium-retention-rollout.sh \
 A malformed retention history stops the writer before the reviewed retention program runs. Preserve the invalid file for investigation and restore a verified record or initialize an empty record during approved recovery.
 
 The controller runs optional PBS collection in a separate worker with a 20-second subprocess deadline, capped by the remaining health execution budget when supplied. Startup, DNS, TLS, headers, and body reads all consume that budget. A timeout or worker failure leaves PBS evidence UNKNOWN and preserves the current DNS and capacity report.
+
+### Minimal monitoring rollout and rollback
+
+Use the existing HIMP health report and scheduler for the initial rollout. The report lists current conditions and next actions. It does not send push notifications. If push delivery is needed, reuse an existing operator notification channel and send only identity-bound transitions for critical disk or missing/stale PBS evidence. Preserve active warnings in the report. Keep delivery and acknowledgement mechanisms outside this collector.
+
+1. Record the deployed HIMP commit, inventory and environment settings. Keep the last known-good release and verify the existing rollback procedure before rollout.
+2. After approval, run one manual Technitium fleet probe from the candidate release using trusted SSH keys and the approved canary. Verify disk and inode readings, configured growth thresholds, and actionable health messages. Retention eligibility and log age work immediately. Execution evidence requires the optional validated wrapper rollout above.
+3. Enroll only verified PBS groups with a read-only token and per-schedule thresholds. Check one manual run and confirm missing or stale evidence is visible in host health. Keep ownership, namespace and host-incarnation checks enabled. Resume scheduled collection only after the manual check passes.
+4. To roll back, disable the new schedule or restore its previous state, remove the PBS opt-in from the controller environment, restore previous inventory settings, and return HIMP to the recorded release. If retention instrumentation was separately approved and installed, restore the saved cron entry and remove its digest settings. Keep existing evidence for audit.
+
+Backup-job analytics and automated restore testing are outside the operational scope. Snapshot freshness relies on the scoped PBS listing. Restore testing remains operator-owned.

@@ -53,7 +53,9 @@
           + (['One or more DNS probes failed'] if failures else [])
           + (['DNS probe evidence unavailable'] if 'unknown' in outcomes else [])
           + (['At least three restarts in fifteen minutes'] if restart_loop else [])
-          + (['Root filesystem usage: ' ~ disk_severity] if disk_severity != 'healthy' else [])
+          + (['Root filesystem capacity is ' ~ disk_severity
+              ~ '. Check free bytes and inodes with df -h / and df -i /.']
+             if disk_severity != 'healthy' else [])
           + (technitium_capacity.alerts | default([]))
           + (['Systemd evidence incomplete'] if evidence.service_state.errors else [])
         }}

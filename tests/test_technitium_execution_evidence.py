@@ -220,3 +220,27 @@ def test_pbs_total_deadline_keeps_dns_report_and_clears_old_backup_success(tmp_p
     backup = host["report"]["capacity"]["pbs_backup"]
     assert backup["status"] == "UNKNOWN"
     assert backup["reason"] == "collection_deadline"
+
+
+@pytest.mark.parametrize(("backup_status", "initial", "expected"), [
+    ("WARNING", "HEALTHY", "WARNING"),
+    ("CRITICAL", "WARNING", "CRITICAL"),
+    ("UNKNOWN", "HEALTHY", "WARNING"),
+    ("UNKNOWN", "CRITICAL", "CRITICAL"),
+    ("HEALTHY", "HEALTHY", "HEALTHY"),
+    ("NOT_CONFIGURED", "HEALTHY", "HEALTHY"),
+])
+def test_backup_findings_are_visible_in_host_health(backup_status, initial, expected):
+    from himp.health.technitium_pbs import surface_backup_findings
+
+    health = {"status": initial, "earned": 10 if initial == "HEALTHY" else 0}
+    document = {"hosts": [{
+        "health": health,
+        "report": {"dns": {"local_tcp": "ok"},
+                   "capacity": {"pbs_backup": {"status": backup_status}}},
+    }]}
+    surface_backup_findings(document)
+    assert health["status"] == expected
+    assert health["earned"] == (10 if expected == "HEALTHY" else 0)
+    assert bool(health.get("issues")) is (backup_status in {"WARNING", "CRITICAL", "UNKNOWN"})
+    assert document["hosts"][0]["report"]["dns"] == {"local_tcp": "ok"}

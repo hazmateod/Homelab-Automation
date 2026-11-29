@@ -203,6 +203,32 @@ def collect_pbs(document, bindings, config_path, timeout):
     return document
 
 
+def surface_backup_findings(document):
+    """Expose backup problems through existing host health issues."""
+    for row in document["hosts"]:
+        backup = row.get("report", {}).get("capacity", {}).get("pbs_backup")
+        if not isinstance(backup, dict):
+            continue
+        health = row["health"]
+        status = backup.get("status")
+        if status in {"WARNING", "CRITICAL"}:
+            message = (
+                f"PBS snapshot age exceeds the {status.lower()} threshold. "
+                "Check the backup schedule and the latest snapshot in the enrolled namespace."
+            )
+        elif status == "UNKNOWN":
+            message = (
+                "PBS snapshot freshness is unknown. Check the scoped snapshot listing, "
+                "collector access and the host enrollment."
+            )
+        else:
+            continue
+        health.setdefault("issues", []).append(message)
+        health["earned"] = 0
+        if status == "CRITICAL" or health.get("status") != "CRITICAL":
+            health["status"] = "CRITICAL" if status == "CRITICAL" else "WARNING"
+
+
 def main():
     try:
         document, bindings, path = json.load(sys.stdin)
