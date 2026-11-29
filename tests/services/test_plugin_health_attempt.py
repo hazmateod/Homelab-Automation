@@ -46,7 +46,7 @@ def test_health_history_only_records_the_current_successful_attempt(monkeypatch,
         assert policy["ansible_ssh_host_key_checking"] is True
         assert policy["himp_require_technitium_ssh"] is True
         assert "StrictHostKeyChecking=yes" in policy["ansible_ssh_args"]
-        assert env["LC_ALL"] == "C"
+        assert env["LC_ALL"] == "C.UTF-8"
         if outcome == "timeout":
             raise subprocess.TimeoutExpired(command, timeout)
         staged = next(json.loads(arg)["himp_health_output"] for arg in command
