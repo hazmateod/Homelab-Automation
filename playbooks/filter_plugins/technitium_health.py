@@ -308,7 +308,7 @@ def technitium_capacity_trend(capacity, previous_json, identity, observed_at, po
         value = policy.get(name, default)
         if value is None:
             return None
-        if type(value) is not int or value <= 0:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"Invalid Technitium capacity policy: {name}")
         return value
 

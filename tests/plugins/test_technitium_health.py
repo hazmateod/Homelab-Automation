@@ -347,6 +347,44 @@ def test_capacity_reconciles_block_and_inode_evidence(sample, severity):
     assert result["root"].get("severity", "unknown") == severity
 
 
+class InventoryInt(int):
+    """Represent the integer subclass returned by the Ansible inventory loader."""
+
+
+@pytest.mark.parametrize(("percent", "expected"), [(80, "warning"), (90, "critical")])
+def test_capacity_policy_accepts_inventory_integer_subclasses(percent, expected):
+    from playbooks.filter_plugins.technitium_health import (
+        technitium_capacity_report, technitium_capacity_trend,
+    )
+
+    observed_at = "2026-11-29T00:00:00Z"
+    capacity = technitium_capacity_report(
+        {"rc": 0, "stdout": f"header\n1000 {1000 - 10 * percent} {percent}% 1000 950 5%"},
+        [], {}, {}, observed_at,
+    )
+    policy = {
+        "warning_percent": InventoryInt(80),
+        "critical_percent": InventoryInt(90),
+        "hysteresis_points": InventoryInt(2),
+        "low_free_bytes": InventoryInt(1024),
+        "rapid_growth_bytes_per_hour": InventoryInt(1024),
+    }
+
+    result = technitium_capacity_trend(capacity, "", None, observed_at, policy)
+    assert result["root"]["severity"] == expected
+
+
+@pytest.mark.parametrize("value", [True, False, "80", 80.0, 0, -1, InventoryInt(-1)])
+def test_capacity_policy_rejects_invalid_integer_values(value):
+    from playbooks.filter_plugins.technitium_health import technitium_capacity_trend
+
+    capacity = {"root": {}, "query_log_bytes": None, "local_backup_bytes": None}
+    with pytest.raises(ValueError, match="Invalid Technitium capacity policy: warning_percent"):
+        technitium_capacity_trend(
+            capacity, "", None, "2026-11-29T00:00:00Z", {"warning_percent": value},
+        )
+
+
 def test_capacity_growth_hysteresis_and_deduplication():
     import json
     from playbooks.filter_plugins.technitium_health import (
