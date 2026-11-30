@@ -2,7 +2,9 @@
 Plugin Health Engine.
 """
 
+from fcntl import LOCK_EX, LOCK_NB, flock
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -32,12 +34,24 @@ class PluginHealthRunner:
 
         self.loader = PluginLoader()
 
-    def health(
-        self,
-        name,
-        timeout=None,
-    ):
+    def health(self, name, timeout=None, *, tier="full"):
+        if tier not in {"full", "dns", "capacity"} or (tier != "full" and name != "technitium"):
+            raise ValueError("Invalid health collection tier")
+        if name != "technitium":
+            return self._health(name, timeout, tier)
+        self.REPORT_DIR.mkdir(parents=True, exist_ok=True)
+        with (self.REPORT_DIR / ".technitium-fleet.lock").open("a") as lock:
+            try:
+                flock(lock, LOCK_EX | LOCK_NB)
+            except BlockingIOError:
+                result = Execution(plugin=name)
+                result.success = False
+                result.return_code = 1
+                result.add_warning("Technitium fleet collection already running.")
+                return result
+            return self._health(name, timeout, tier, lock.fileno())
 
+    def _health(self, name, timeout, tier, lock_fd=None):
         plugin = self.loader.find(name)
 
         if plugin is None:
@@ -101,10 +115,11 @@ class PluginHealthRunner:
 
             command.extend(["--limit", exclusions])
 
-        attempts = HealthAttempts(self.REPORT_DIR)
+        report_root = self.REPORT_DIR if tier == "full" else self.REPORT_DIR / tier
+        attempts = HealthAttempts(report_root)
         attempts.start(plugin.id, result.health_attempt_id)
-        destination = self.REPORT_DIR / f"{plugin.id}.json"
-        with TemporaryDirectory(dir=self.REPORT_DIR) as directory:
+        destination = report_root / f"{plugin.id}.json"
+        with TemporaryDirectory(dir=report_root) as directory:
             artifact = Path(directory).resolve() / destination.name
             command.extend(["-e", json.dumps({"himp_health_output": str(artifact)})])
             failure = None
@@ -117,8 +132,12 @@ class PluginHealthRunner:
                         "ansible_ssh_args": TECHNITIUM_SSH_OPTIONS,
                         "himp_require_technitium_ssh": True,
                         "himp_health_disabled_hosts": sorted(disabled),
+                        "himp_technitium_tier": tier,
                     })])
                     options["env"] = {**os.environ, "LC_ALL": "C.UTF-8"}
+                    options["pass_fds"] = (lock_fd,)
+                if tier != "full":
+                    options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 process = subprocess.run(command, check=False, timeout=timeout, **options)
                 result.return_code = process.returncode
                 if process.returncode:
@@ -132,6 +151,8 @@ class PluginHealthRunner:
             if failure is None:
                 if not artifact.is_file():
                     failure = "artifact_missing"
+                elif tier != "full" and artifact.stat().st_size > 2 * 1024 * 1024:
+                    failure = "artifact_oversized"
                 else:
                     try:
                         report = HealthArtifactParser().parse(artifact)
@@ -144,7 +165,7 @@ class PluginHealthRunner:
                         failure = "artifact_invalid"
 
             pbs_config = os.environ.get("HIMP_TECHNITIUM_PBS_CONFIG")
-            if failure is None and plugin.id == "technitium" and pbs_config:
+            if failure is None and plugin.id == "technitium" and tier == "full" and pbs_config:
                 from himp.health.technitium_pbs import collect_pbs, surface_backup_findings
 
                 try:
@@ -163,6 +184,7 @@ class PluginHealthRunner:
         if (
             failure is None and plugin.id == "technitium"
             and os.environ.get("HIMP_TECHNITIUM_DISCORD_ALERTS") == "1"
+            and (tier != "full" or os.getenv("HIMP_TIERED_MONITORING") != "1")
         ):
             from himp.health.technitium_alerts import publish_technitium_alerts
 
@@ -180,6 +202,10 @@ class PluginHealthRunner:
             except Exception:
                 # Alert errors must not invalidate a successfully published health report.
                 result.add_warning("Technitium notification processing failed. Check notification history.")
+        if tier != "full" and failure:
+            logging.getLogger("himp.health").warning(
+                "Technitium collection failed tier=%s category=%s", tier, failure,
+            )
         result.elapsed = round(time.perf_counter() - start, 3)
         result.success = failure is None
         if result.success:

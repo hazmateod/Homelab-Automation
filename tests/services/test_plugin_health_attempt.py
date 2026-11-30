@@ -44,7 +44,8 @@ def test_health_history_only_records_the_current_successful_attempt(monkeypatch,
         "hosts": [{"hostname": "resolver", "host_identity": identity, "health": {"status": "PASS", "earned": 10, "possible": 10}}],
     }))
 
-    def run(command, *, check, timeout, env):
+    def run(command, *, check, timeout, env, pass_fds):
+        assert len(pass_fds) == 1
         policy = next(json.loads(arg) for arg in command
                       if arg.startswith('{"ansible_host_key_checking"'))
         assert policy["ansible_ssh_host_key_checking"] is True

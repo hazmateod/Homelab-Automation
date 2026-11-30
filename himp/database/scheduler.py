@@ -5,6 +5,7 @@ Stores HIMP automation schedule configuration.
 """
 
 from datetime import datetime, timezone
+import os
 
 from himp.database.factory import create_database
 
@@ -62,12 +63,26 @@ class SchedulerRepository:
                 """
             )
 
+        tiered = os.getenv("HIMP_TIERED_MONITORING") == "1"
+        for tier, frequency in (("dns", "every_5_minutes"), ("capacity", "every_30_minutes")):
+            if tiered:
+                self._seed(
+                    task_id=f"technitium_{tier}", name=f"Technitium {tier}",
+                    description=f"Collect verified Technitium {tier} evidence.",
+                    frequency=frequency, schedule_time=None, day_of_week=None,
+                )
+            else:
+                self.database.execute(
+                    "UPDATE automation_schedules SET frequency='manual' "
+                    "WHERE task_id=? AND frequency<>'manual'", (f"technitium_{tier}",),
+                )
+
         self._seed(
             task_id="health_check",
             name="Health Check",
             description="Run health validation across plugins.",
-            frequency="daily",
-            schedule_time="04:00",
+            frequency="every_4_hours" if tiered else "daily",
+            schedule_time=None if tiered else "04:00",
             day_of_week=None,
         )
 

@@ -83,5 +83,10 @@ class BlackWatchSensor(CoordinatorEntity, SensorEntity):
         if self._key in denominators:
             return {"expected": data[denominators[self._key]]}
         if self._key == "overall_health":
-            return {"freshness": data["freshness"], "ttl_seconds": data["ttl_seconds"]}
+            freshness = {"freshness": data["freshness"]}
+            if data["schema_version"] == 2:
+                freshness["components"] = data["components"]
+            else:
+                freshness["ttl_seconds"] = data["ttl_seconds"]
+            return freshness
         return None

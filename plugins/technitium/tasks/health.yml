@@ -1,8 +1,18 @@
 ---
+- name: Timestamp capacity-only observation
+  ansible.builtin.set_fact:
+    homelab_report:
+      plugins:
+        technitium:
+          observed_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+  when: (himp_technitium_tier | default("full")) == "capacity"
+
 - name: Read Technitium capacity and retention evidence
+  when: (himp_technitium_tier | default("full")) != "dns"
   ansible.builtin.include_tasks: capacity.yml
 
 - name: Compare restart counters with the last identity-bound sample
+  when: (himp_technitium_tier | default("full")) == "full"
   vars:
     binding: "{{ (himp_host_bindings | default({})).get(inventory_hostname, {}) }}"
     previous: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../reports/health/technitium.json', errors='ignore') | default('', true) }}"
@@ -15,8 +25,9 @@
   no_log: true
 
 - name: Evaluate capacity policy against the previous verified sample
+  when: (himp_technitium_tier | default("full")) != "dns"
   vars:
-    previous: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../reports/health/technitium.json', errors='ignore') | default('', true) }}"
+    previous: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../reports/health/' ~ ('capacity/' if (himp_technitium_tier | default('full')) == 'capacity' else '') ~ 'technitium.json', errors='ignore') | default('', true) }}"
   ansible.builtin.set_fact:
     technitium_capacity: >-
       {{
@@ -27,6 +38,7 @@
   no_log: true
 
 - name: Classify Technitium health evidence
+  when: (himp_technitium_tier | default("full")) == "full"
   vars:
     disk_severity: "{{ technitium_capacity.root.severity | default('unknown') }}"
     evidence: "{{ homelab_report.plugins.technitium }}"
@@ -61,6 +73,14 @@
         }}
 
 - name: Publish Technitium health result
+  when: (himp_technitium_tier | default("full")) == "full"
   ansible.builtin.set_fact:
     health_contributors: "{{ health_contributors | default([]) + [technitium_health] }}"
     homelab_report: "{{ homelab_report | combine({'plugins': {'technitium': {'health': technitium_health, 'capacity': technitium_capacity, 'restart_deltas': technitium_restart_deltas}}}, recursive=true) }}"
+
+- name: Publish partial Technitium observation
+  ansible.builtin.set_fact:
+    health_contributors:
+      - {name: Technitium, earned: 0, possible: 10, status: UNKNOWN, issues: []}
+    homelab_report: "{{ homelab_report | combine({'plugins': {'technitium': {'capacity': technitium_capacity}}}, recursive=true) if (himp_technitium_tier | default('full')) == 'capacity' else homelab_report }}"
+  when: (himp_technitium_tier | default("full")) != "full"

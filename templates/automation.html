@@ -165,6 +165,10 @@ Manual
 
 Hourly
 
+{% elif schedule and schedule.frequency in ["every_5_minutes", "every_30_minutes", "every_4_hours"] %}
+
+{{ schedule.frequency.replace("_", " ")|capitalize }}
+
 {% elif schedule and schedule.frequency == "daily" %}
 
 Daily — {{ schedule.schedule_time }}
@@ -432,6 +436,9 @@ No execution data
                     >
                         <option value="manual">Manual</option>
                         <option value="hourly">Hourly</option>
+                        <option value="every_5_minutes">Every 5 minutes</option>
+                        <option value="every_30_minutes">Every 30 minutes</option>
+                        <option value="every_4_hours">Every 4 hours</option>
                         <option value="daily">Daily</option>
                         <option value="weekly">Weekly</option>
                         <option value="monthly">Monthly</option>

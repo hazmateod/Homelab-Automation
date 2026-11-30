@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import json
 import math
+import os
 import sqlite3
 
 from himp.database.config import DatabaseConfig
@@ -113,6 +114,10 @@ def read_blackwatch_health(root=None, now=None):
     members = [dict(row) for row in fleet_members()]
     if len(members) > MAX_HOSTS:
         raise ValueError("Fleet exceeds integration limit")
+    if os.getenv("HIMP_TIERED_MONITORING") == "1":
+        from himp.services.blackwatch_tiers import read_tiered_summary
+
+        return read_tiered_summary(root, members, now)
     expected = len(members)
     report, attempt = _snapshot(root)
     if report is None:
