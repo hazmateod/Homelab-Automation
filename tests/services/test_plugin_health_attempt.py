@@ -13,6 +13,10 @@ from himp.services.health_cards import HealthCardsService
 
 @pytest.mark.parametrize("outcome", ["timeout", "failed", "missing", "malformed", "stale", "fresh", "superseded"])
 def test_health_history_only_records_the_current_successful_attempt(monkeypatch, tmp_path, outcome):
+    publish_alerts = Mock()
+    monkeypatch.setenv("HIMP_TECHNITIUM_DISCORD_ALERTS", "1")
+    monkeypatch.setenv("HIMP_DISCORD_WEBHOOK_URL", "https://example.invalid/webhook")
+    monkeypatch.setattr("himp.health.technitium_alerts.publish_technitium_alerts", publish_alerts)
     runner = health.PluginHealthRunner()
     runner.loader = SimpleNamespace(find=lambda name: SimpleNamespace(
         id=name, inventory_group=name,
@@ -82,6 +86,7 @@ def test_health_history_only_records_the_current_successful_attempt(monkeypatch,
     assert result.success is (outcome in {"fresh", "superseded"})
     assert result.return_code == {"timeout": 124, "failed": 2, "stale": 1, "missing": 1, "malformed": 1}.get(outcome, 0)
     assert bool(result.artifacts) is result.success
+    assert publish_alerts.call_count == int(result.success)
     assert service.history.record.call_count == int(outcome == "fresh")
     if not result.success:
         service.repository.plugin.assert_not_called()

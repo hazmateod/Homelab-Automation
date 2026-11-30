@@ -88,7 +88,7 @@ The controller runs optional PBS collection in a separate worker with a 20-secon
 
 ### Minimal monitoring rollout and rollback
 
-Use the existing HIMP health report and scheduler for the initial rollout. The report lists current conditions and next actions. It does not send push notifications. If push delivery is needed, reuse an existing operator notification channel and send only identity-bound transitions for critical disk or missing/stale PBS evidence. Preserve active warnings in the report. Keep delivery and acknowledgement mechanisms outside this collector.
+Use the existing HIMP health report and scheduler for the initial rollout. The report lists current conditions and next actions. The optional Discord integration below routes confirmed DNS and root filesystem critical transitions and recoveries.
 
 1. Record the deployed HIMP commit, inventory and environment settings. Keep the last known-good release and verify the existing rollback procedure before rollout.
 2. After approval, run one manual Technitium fleet probe from the candidate release using trusted SSH keys and the approved canary. Verify disk and inode readings, configured growth thresholds, and actionable health messages. Retention eligibility and log age work immediately. Execution evidence requires the optional validated wrapper rollout above.
@@ -96,3 +96,31 @@ Use the existing HIMP health report and scheduler for the initial rollout. The r
 4. To roll back, disable the new schedule or restore its previous state, remove the PBS opt-in from the controller environment, restore previous inventory settings, and return HIMP to the recorded release. If retention instrumentation was separately approved and installed, restore the saved cron entry and remove its digest settings. Keep existing evidence for audit.
 
 Backup-job analytics and automated restore testing are outside the operational scope. Snapshot freshness relies on the scoped PBS listing. Restore testing remains operator-owned.
+
+### Optional critical Discord alerts
+
+Both the HIMP application and scheduler load `/etc/himp/notifications.env`.
+After approval, configure the existing Discord webhook and add:
+
+```ini
+HIMP_TECHNITIUM_DISCORD_ALERTS=1
+HIMP_DISCORD_WEBHOOK_URL=<existing approved Discord webhook URL>
+```
+
+Keep this file root-owned with mode 0600. Preserve existing entries and any
+existing webhook value. The application reads the file at its next approved
+restart. The scheduler reads it on its next service invocation. An environment
+file value change alone requires no unit reload. Verify that the existing
+`health_check` schedule and `himp-scheduler.timer` are enabled if scheduled
+delivery is required. The first verified critical sample for each condition
+can deliver an alert.
+
+DNS failure, critical root block usage and critical root inode usage are
+tracked independently per verified host incarnation. Missing evidence leaves
+any open alerts active. Confirmed recovery closes the notification and routes
+a recovery event. HIMP notification history and delivery records distinguish
+recorded events from successful Discord delivery. Delivery follows the existing
+transport behavior, with no automatic replay of failed deliveries for unchanged
+conditions. Validate routing using a development webhook and isolated fixtures
+before authorizing the production channel. To stop Technitium alert generation,
+remove the opt-in or set it to 0 and apply the same process reload timing.
