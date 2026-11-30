@@ -48,6 +48,18 @@ class HealthAttempts:
             """, ("failed" if failure else "succeeded", failure, plugin))
             return failure
 
+    def read(self, plugin):
+        """Read one journal entry without creating or initializing a database."""
+        if not self.path.exists():
+            return None
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT * FROM attempts WHERE plugin=?", (plugin,)
+            ).fetchone()
+            return dict(row) if row is not None else None
+
     def all(self):
         if not self.path.exists():
             return {}
