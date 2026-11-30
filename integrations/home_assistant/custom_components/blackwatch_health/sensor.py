@@ -11,8 +11,13 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 
 from .client import POLL_SECONDS, SnapshotError, endpoint, fetch, token
 
+def validate_origin(value):
+    endpoint(value)
+    return value
+
+
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
-    vol.Required("origin"): vol.All(str, vol.Coerce(endpoint)),
+    vol.Required("origin"): vol.All(str, vol.Coerce(validate_origin)),
     vol.Required("token"): vol.All(str, vol.Coerce(token)),
 })
 
@@ -29,15 +34,16 @@ SENSORS = {
 
 async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
     session = async_get_clientsession(hass)
+    url = endpoint(config["origin"])
 
     async def update():
         try:
-            return await fetch(session, config["origin"], config["token"])
+            return await fetch(session, url, config["token"])
         except SnapshotError as error:
             raise UpdateFailed(str(error)) from None
 
     coordinator = DataUpdateCoordinator(
-        hass, logging.getLogger(__name__), name="BlackWatch HIMP health",
+        hass, logging.getLogger(__name__), config_entry=None, name="BlackWatch HIMP health",
         update_method=update, update_interval=timedelta(seconds=POLL_SECONDS),
     )
     await coordinator.async_refresh()
