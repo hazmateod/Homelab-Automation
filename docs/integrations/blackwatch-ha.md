@@ -93,5 +93,9 @@ The HA platform uses the Home Assistant [shared polling coordinator](https://dev
 | Full suite with integration | 1,793 passed, 41 failed |
 | Baseline comparison | All 41 failing test IDs matched exactly |
 | Technitium playbook syntax and Python compilation | Passed |
+| PostgreSQL 16.2 with HIMP over verified TLS and synthetic evidence | Passed, including database stop and recovery |
+| Home Assistant Core 2026.10.4 with the real HIMP API | Seven entities registered. Credential revocation made the entities unavailable and restoration recovered them. |
 
 Both fresh checkouts used an isolated SQLite runtime and a minimal dashboard JSON fixture required by existing test collection. The new tests cover the mounted HIMP application and a real loopback HTTP connection for the HA client. The failure set spans existing deployment, Ansible, report, application health and systemd tests. Owner acceptance still requires the isolated HIMP collector to publish actual fleet observations and the target HA instance to show each entity and its outage and recovery transitions. Production rollout is outside this handoff.
+
+The isolated TLS smoke test used synthetic Technitium and PBS records and an actual PostgreSQL instance. It verified healthy evidence, a failed collection, fresh collection recovery, a real database outage and reconnection. The HA smoke test used Core 2026.10.4, its sensor platform, coordinator, and shared HTTPS session. The executor blocked interface enumeration and multicast, so the harness substituted loopback-only network discovery and used a locally trusted test certificate. Native discovery, the production CA chain and the live fleet remain operator acceptance items.
