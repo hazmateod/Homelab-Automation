@@ -7,6 +7,7 @@ records and never own notification lifecycle state.
 
 import json
 import os
+from datetime import UTC
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -54,6 +55,9 @@ class DiscordWebhookTransport:
         self,
         notification,
     ):
+        occurred_at = notification["occurred_at"]
+        if occurred_at.utcoffset() is not None:
+            occurred_at = occurred_at.astimezone(UTC).replace(tzinfo=None)
         return {
             "username": "HIMP",
             "embeds": [
@@ -80,11 +84,7 @@ class DiscordWebhookTransport:
                             "inline": False,
                         },
                     ],
-                    "timestamp": (
-                        notification["occurred_at"]
-                        .isoformat()
-                        + "Z"
-                    ),
+                    "timestamp": occurred_at.isoformat() + "Z",
                 }
             ],
         }
