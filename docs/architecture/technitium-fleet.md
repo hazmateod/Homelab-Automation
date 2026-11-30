@@ -124,3 +124,65 @@ transport behavior, with no automatic replay of failed deliveries for unchanged
 conditions. Validate routing using a development webhook and isolated fixtures
 before authorizing the production channel. To stop Technitium alert generation,
 remove the opt-in or set it to 0 and apply the same process reload timing.
+
+
+## Issue #16 tiered monitoring architecture review
+
+This section records the design review against PR #15 head `4e8fa81`. The proposed tiers and policies below require implementation and validation.
+
+### Current evidence and scheduling
+
+- `himp-scheduler.timer` wakes the existing scheduler once per minute and is persistent across downtime. `SchedulerService.due` evaluates persisted task schedules and last-run state. The current calendar frequencies include hourly and daily. The existing seed supplies a combined, daily health task. Independent sub-hourly tasks need an interval option across schedule validation, persistence and dispatch. Keep the minute timer.
+- `PluginHealthRunner` admits a Technitium run, invokes the existing Ansible play, matches the attempt ID, attaches the scoped PBS observations, and atomically promotes the report. The attempt journal tracks the newest attempt per plugin. Its supersession guard prevents an old attempt from publishing after a new one. It still takes shared admission to prevent two executions from overlapping.
+- The existing SSH and inventory binding path gates local probes, capacity measurements and endpoint identity. Only a direct controller UDP/TCP canary could avoid SSH. It demonstrates controller-path response and cannot verify local UDP/TCP, service state, or SSH-bound target identity. Keep the existing collector authoritative and measure its DNS-only cost before considering a direct canary.
+- PostgreSQL-backed health history saves execution summaries and serialized metadata. Host health has a separate repository. BlackWatch reads the published Technitium artifact, a read-only attempt row and a bounded current inventory projection. The existing client uses one poll for seven entities. Its global 900-second TTL is inherited unchanged on this architecture branch.
+- Scoped PBS collection verifies the enrolled stable identity, incarnation, Proxmox scope, PBS server, namespace, datastore, owner and backup group. Snapshot classification and restore verification are separate. Discord transitions use condition-level deduplication keyed by stable host ID and incarnation. An unknown condition leaves the incident open.
+- Application logging uses a stderr stream handler. The systemd execution path can write into the journal. Scheduler output and process output are separate volume sources from the database health histories and persistent notification and delivery records. Changing journal size alone cannot bound database growth.
+
+### Proposed task and evidence boundaries
+
+| Work | Interval | Freshness or authority |
+| --- | --- | --- |
+| Home Assistant cached read | 60 seconds | API contact expires at 2 minutes. Component freshness is independent. |
+| Technitium DNS | 5 minutes | 10 minutes. Require verified local and controller UDP/TCP outcomes. |
+| Root block and inode capacity | 30 minutes | 5 hours. Reuse 80/90 percent, exhaustion, growth and hysteresis. |
+| Full infrastructure | 4 hours | 5 hours. Preserve full-run history and audit. |
+| Scoped PBS snapshots | 4 hours | Snapshot age 36h warning and 48h critical. Treat a missing, failed or over-5h collection as unknown. |
+| Technitium DNS log cleanup | Daily | Existing approximately 90-day operator policy. |
+| Historical sample review | Daily | Count and estimate eligible rows until an explicit retention policy is approved. |
+
+```mermaid
+flowchart TD
+    T[Existing minute timer] --> S[Persisted scheduler]
+    S --> D[DNS every five minutes]
+    S --> C[Capacity every thirty minutes]
+    S --> F[Full and PBS every four hours]
+    D --> G[Common fleet admission]
+    C --> G
+    F --> G
+    G --> J[Component attempts and latest evidence]
+    J --> A[Read-only API and HA]
+    J --> N[Verified incident transitions]
+```
+
+Keep a single fleet resource key across scheduled and manual paths. Establish lock ownership before collection and release it on both success and failure. Collapse missed periods into one run and record failures sufficiently to prevent retrying on every minute tick. Recover an abandoned attempt as indeterminate after process loss. Preserve independent attempt ID, collection finish time and per-host observation time by component. Store only the latest valid component report plus bounded attempt state. When a superseding attempt fails, keep the previous artifact for diagnosis and mark that component unknown for HA.
+
+Reuse condition ownership for DNS and block/inode notifications. A partial collector may update only its own conditions. A full run must pass through the same condition authority or skip publication for those conditions. UNKNOWN and newer but incomplete evidence cannot confirm recovery. Revalidate identity both for reads and when publishing transitions. The HA API never invokes notification delivery. Use existing incident and security records for audit.
+
+### Storage budget to validate in development
+
+| Activity | Daily | 30 days |
+| --- | ---: | ---: |
+| HA cached HTTP reads | 1,440 | 43,200 |
+| DNS fleet passes | 288 | 8,640 |
+| Capacity fleet passes | 48 | 1,440 |
+| Full fleet passes and PBS checks at shared cadence | 6 | 180 |
+| DNS probe results at four outcomes per eight hosts | 9,216 | 276,480 |
+
+These are scheduled upper counts before coalescing, skips or retries. At one 150-byte access-log record per successful HA poll, access logging alone would add about 216 KB/day or 6.48 MB per 30 days. At 10 KiB per serialized fleet result, logging or archiving 288 DNS passes would add about 2.81 MiB/day or 84.4 MiB per 30 days before indexes or compression. The original daily integrated run at the same assumed payload would be about 0.29 MiB per 30 days. These are sizing assumptions rather than production measurements. A latest-only artifact layout avoids that DNS sample accumulation. Six daily full-history rows at an assumed 10 KiB each budget about 1.76 MiB per 30 days before PostgreSQL overhead. Compare measured artifact size, journal bytes, row counts and table/index bytes in development.
+
+Log transition identifiers, severity, duration and bounded failure categories. Keep successful repetitive output at debug level and preserve existing audit records. Inventory current journald use and limits before considering service-specific limits or host policies. Prefer approved, dry-run-first retention scoped to high-volume monitoring records only. Preserve security, incident, audit and delivery evidence. Keep Technitium cleanup and backup lifecycle under their existing operators.
+
+### Rollout, rollback, and stack
+
+Issue #16 depends on #10 and #14. The review order is PR #12, PR #15, then Issue #16's branch. Preserve the two existing draft PRs and their acceptance evidence. Exercise the proposed intervals, overlap prevention, stale and replacement cases, PBS association and fixture-only Discord delivery in an isolated environment. Measure poll overhead and verify successful polling does not produce database writes or collector runs. Rollback should disable tier schedules and restore prior integrated collection and HA configuration from the release checkpoint. Keep any previous evidence and audit history. No schedule, cleanup or rollout was applied by this review.
