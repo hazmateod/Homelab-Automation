@@ -143,10 +143,43 @@ class PluginHealthRunner:
                     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
                         failure = "artifact_invalid"
 
+            pbs_config = os.environ.get("HIMP_TECHNITIUM_PBS_CONFIG")
+            if failure is None and plugin.id == "technitium" and pbs_config:
+                from himp.health.technitium_pbs import collect_pbs, surface_backup_findings
+
+                try:
+                    remaining = 20 if timeout is None else timeout - (time.perf_counter() - start)
+                    document = collect_pbs(report.metadata.data, bindings, pbs_config, min(20, remaining))
+                    surface_backup_findings(document)
+                    artifact.write_text(json.dumps(document), encoding="utf-8")
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    result.add_warning("PBS-enriched health evidence could not be published.")
+                    failure = "pbs_evidence_unavailable"
+
             failure = attempts.finish(
                 plugin.id, result.health_attempt_id, failure,
                 None if failure else artifact, destination,
             )
+        if (
+            failure is None and plugin.id == "technitium"
+            and os.environ.get("HIMP_TECHNITIUM_DISCORD_ALERTS") == "1"
+        ):
+            from himp.health.technitium_alerts import publish_technitium_alerts
+
+            try:
+                if not os.environ.get("HIMP_DISCORD_WEBHOOK_URL", "").strip():
+                    raise ValueError("Discord webhook is not configured")
+                current_bindings = identity_repository.execution_bindings()
+                publish_technitium_alerts(
+                    attempts,
+                    report.metadata.data,
+                    {name: binding for name, binding in bindings.items()
+                     if current_bindings.get(name) == binding},
+                    HostAutomationPolicyRepository().disabled_hosts(),
+                )
+            except Exception:
+                # Alert errors must not invalidate a successfully published health report.
+                result.add_warning("Technitium notification processing failed. Check notification history.")
         result.elapsed = round(time.perf_counter() - start, 3)
         result.success = failure is None
         if result.success:

@@ -47,3 +47,80 @@ Managed monitoring records unverified and disabled configured targets without op
 Run `python tools/validate-technitium-fleet.py approved.json evidence.json --json`. Omit `--json` for an operator summary. Exit status 1 means acceptance failed or remains incomplete. This command reads local exports and opens no connections. It checks the consistency and freshness of supplied evidence. It does not authenticate its input files. An operator must approve the manifest and obtain evidence from independently authenticated Proxmox and SSH sessions and the current HIMP execution before running it.
 
 The manifest contains `approved: true` and a `targets` list. Each row supplies `scope`, `node`, `ctid`, `hostname`, `host_id`, `incarnation`, `ssh_fingerprint`, `executable`, `service`, `canary`, and `answer`. Use scope labels `blackwatch`, `standalone-pve`, and `standalone-prox`. Evidence contains the latest `attempt_id`, `attempt_status`, and observed `targets`. Each observed row records the same fields plus `proxmox_authenticated`, `ssh_verified`, `active_inventory`, `active_service`, `attempt_id`, UTC `observed_at`, and the four `dns` outcomes. Use `collection_status` for an unreachable or SSH identity failure. Collect the evidence in a single controlled run and validate within 15 minutes. The validator rejects missing evidence and emits only scoped identifiers and reason codes.
+
+### Phase 2 capacity policy
+
+Root capacity uses the worst confirmed block or inode severity. Exhaustion is critical. Missing or contradictory evidence prevents a healthy result. The default warning and critical utilization thresholds are 80% and 90%, with a two-point recovery margin. Configure these thresholds through `technitium_capacity_policy.warning_percent`, `critical_percent` and `hysteresis_points`.
+
+The previous published report supplies a baseline only when it contains one row for the matching HIMP host ID and incarnation and is no more than 24 hours old. Root growth requires the same filesystem size. The report exposes raw query-log and backup-directory growth plus the elapsed interval. Active alerts remain visible, while `new_alerts` lists conditions absent from the fresh baseline. These fields support deduplication in successive reports. They do not send notifications.
+
+Absolute free-space and growth alerts are opt-in. Proposed trial values are `low_free_bytes: 536870912` (512 MiB) and `rapid_growth_bytes_per_hour: 268435456` (256 MiB/hour). Both are disabled when omitted. Review the observed rates and filesystem sizes before enabling either in an operational inventory.
+
+Daily retention and local backup job eligibility are checked with `run-parts --test`. Eligibility establishes selection only. Successful retention remains unknown without durable script-level evidence. The retention drift warning starts when the oldest dated log reaches 92 complete days, giving the nominal 90-day policy a two-day grace period. A growing local backup footprint and renewed daily backup eligibility are reported independently. Review job ownership and verify off-host coverage before changing the local backup policy. These checks never delete logs, disable jobs or claim a successful backup. PBS freshness and restore verification require authoritative evidence scoped by PBS server, datastore, namespace and verified Proxmox identity.
+
+### Retention execution instrumentation
+
+The collector reports UNKNOWN by default. For an approved rollout, review and hash the existing retention program, stage the exact reviewed bytes at `/usr/local/libexec/technitium-log-retention`, and install `tools/technitium-retention-evidence.py` as a root-owned executable under `/usr/local/libexec`. Use root-owned directories with no group or world write permissions. Provision `/var/lib/himp-retention` with mode 0700. Preserve the original cron script in the deployment rollback bundle outside `/etc/cron.daily`.
+
+Replace the existing cron entry with a wrapper that invokes the installed evidence tool in `run` mode with `--sha256 REVIEWED_DIGEST`. The wrapper must retain the existing cron filename. Never run the writer from the monitoring playbook. Test in an isolated container with disposable logs, verify that an intentionally failed fixture leaves the last success intact, then let the first normal scheduled run establish live evidence. An optional initialized state file contains `{"version":1,"attempts":[],"last_success":null}` and must be root-owned with mode 0600. Set `technitium_retention_program_sha256` in approved inventory only after validating instrumentation. Optionally pin the reviewed cron wrapper with `technitium_retention_wrapper_sha256` to detect wrapper drift immediately. The collector compares the current program bytes and recorded execution against that digest, checks daily job eligibility, and flags completed evidence at or beyond 36 hours as stale. An interrupted execution does not count as success. The writer retains 15 attempts and the last success separately.
+
+To roll back, restore the saved cron entry, remove the inventory digest opt-in, and retain the last evidence directory for audit. No rollout or deletion is part of this PR.
+
+### Scoped PBS snapshot evidence
+
+PBS collection is opt-in via `HIMP_TECHNITIUM_PBS_CONFIG` pointing at a controller-owned mode-0600 regular JSON file. Use OS-trusted TLS certificates, protected controller configuration directories, and a dedicated API token granted datastore audit access only in the intended namespaces. No token belongs in Git or a health artifact. The collector uses sequential scoped GET requests with a shared collection deadline, I/O timeouts and a 1 MiB response limit. It does not follow redirects.
+
+The file has `servers` keyed by configured PBS DNS name, with `token_id` and `secret` for each server. Each entry in `bindings` is an operator-approved enrollment with `hostname`, `ip`, HIMP `host_id` and `incarnation`, Proxmox `scope` and `node`, plus `server`, `datastore`, `namespace` (empty string for root), `backup_type` (currently ct), string `backup_id`, PBS group `owner`, UTC `not_before`, and integer `warning_hours` and `critical_hours`. Establish `not_before` from authenticated ownership or enrollment evidence to prevent attributing snapshots from a reused group to a replacement container. Duplicate storage groups are ambiguous even across different Proxmox environments. Set `policy: not_configured` only for independently verified absence of backup policy. Thresholds must reflect each fleet's approved schedule and grace period. No fleet-wide freshness SLA is assumed.
+
+The snapshot endpoint returns the snapshot timestamp, not a separate job completion timestamp. The collector uses manifest-backed snapshot listings with a matching group owner. Failed snapshot verification is emitted independently. Proxmox backup-job history and test-restore results remain UNKNOWN until independently scoped sources are integrated. An old snapshot can warn or become critical by age, but snapshot listings alone cannot prove a failed scheduled job or a successful restore.
+
+The isolated rollout test uses a Linux user and mount namespace, a chroot with a read-only system-tool mount, and disposable logs:
+
+```sh
+sandbox=$(mktemp -d)
+unshare -Urm bash tests/technitium-retention-rollout.sh \
+  "$sandbox" "$PWD/tools/technitium-retention-evidence.py"
+```
+
+A malformed retention history stops the writer before the reviewed retention program runs. Preserve the invalid file for investigation and restore a verified record or initialize an empty record during approved recovery.
+
+The controller runs optional PBS collection in a separate worker with a 20-second subprocess deadline, capped by the remaining health execution budget when supplied. Startup, DNS, TLS, headers, and body reads all consume that budget. A timeout or worker failure leaves PBS evidence UNKNOWN and preserves the current DNS and capacity report.
+
+### Minimal monitoring rollout and rollback
+
+Use the existing HIMP health report and scheduler for the initial rollout. The report lists current conditions and next actions. The optional Discord integration below routes confirmed DNS and root filesystem critical transitions and recoveries.
+
+1. Record the deployed HIMP commit, inventory and environment settings. Keep the last known-good release and verify the existing rollback procedure before rollout.
+2. After approval, run one manual Technitium fleet probe from the candidate release using trusted SSH keys and the approved canary. Verify disk and inode readings, configured growth thresholds, and actionable health messages. Retention eligibility and log age work immediately. Execution evidence requires the optional validated wrapper rollout above.
+3. Enroll only verified PBS groups with a read-only token and per-schedule thresholds. Check one manual run and confirm missing or stale evidence is visible in host health. Keep ownership, namespace and host-incarnation checks enabled. Resume scheduled collection only after the manual check passes.
+4. To roll back, disable the new schedule or restore its previous state, remove the PBS opt-in from the controller environment, restore previous inventory settings, and return HIMP to the recorded release. If retention instrumentation was separately approved and installed, restore the saved cron entry and remove its digest settings. Keep existing evidence for audit.
+
+Backup-job analytics and automated restore testing are outside the operational scope. Snapshot freshness relies on the scoped PBS listing. Restore testing remains operator-owned.
+
+### Optional critical Discord alerts
+
+Both the HIMP application and scheduler load `/etc/himp/notifications.env`.
+After approval, configure the existing Discord webhook and add:
+
+```ini
+HIMP_TECHNITIUM_DISCORD_ALERTS=1
+HIMP_DISCORD_WEBHOOK_URL=<existing approved Discord webhook URL>
+```
+
+Keep this file root-owned with mode 0600. Preserve existing entries and any
+existing webhook value. The application reads the file at its next approved
+restart. The scheduler reads it on its next service invocation. An environment
+file value change alone requires no unit reload. Verify that the existing
+`health_check` schedule and `himp-scheduler.timer` are enabled if scheduled
+delivery is required. The first verified critical sample for each condition
+can deliver an alert.
+
+DNS failure, critical root block usage and critical root inode usage are
+tracked independently per verified host incarnation. Missing evidence leaves
+any open alerts active. Confirmed recovery closes the notification and routes
+a recovery event. HIMP notification history and delivery records distinguish
+recorded events from successful Discord delivery. Delivery follows the existing
+transport behavior, with no automatic replay of failed deliveries for unchanged
+conditions. Validate routing using a development webhook and isolated fixtures
+before authorizing the production channel. To stop Technitium alert generation,
+remove the opt-in or set it to 0 and apply the same process reload timing.

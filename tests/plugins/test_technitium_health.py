@@ -171,7 +171,7 @@ def test_restart_evidence_boundaries(count, definition, minutes, expected):
     assert technitium_restart_warning(result) is (expected is not None and expected >= 3)
 
 
-@pytest.mark.parametrize("targets", ["local", "mixed", "unreachable", "midrun", "uid", "dns", "boot", "blocked"])
+@pytest.mark.parametrize("targets", ["local", "mixed", "unreachable", "midrun", "uid", "dns", "boot", "filesystem", "backup", "retention", "blocked"])
 def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
     import json
     import os
@@ -227,7 +227,7 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
         f"            counter = Path({str(tmp_path / 'commands')!r})\n"
         "            count = int(counter.read_text()) + 1 if counter.exists() else 1\n"
         "            counter.write_text(str(count))\n"
-        f"            if count == {{'midrun': 1, 'uid': 3, 'dns': 4, 'boot': 6}}.get({targets!r}):\n"
+        f"            if count == {{'midrun': 1, 'uid': 3, 'dns': 4, 'boot': 6, 'filesystem': 7, 'backup': 9, 'retention': 10}}.get({targets!r}):\n"
         "                raise AnsibleConnectionFailure('simulated disconnect after setup')\n"
         "        return super().exec_command(cmd, *args, **kwargs)\n"
     )
@@ -240,7 +240,7 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
         "blocked": [local_host, unreachable_host],
         "mixed": [local_host, unreachable_host],
         "unreachable": [unreachable_host],
-        **dict.fromkeys(("midrun", "uid", "dns", "boot"), [midrun_host]),
+        **dict.fromkeys(("midrun", "uid", "dns", "boot", "filesystem", "backup", "retention"), [midrun_host]),
     }[targets]
     inventory.write_text("\n".join(["[technitium]", *hosts, ""]))
     artifact = tmp_path / "reports" / "health" / "technitium.json"
@@ -288,7 +288,7 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
         assert offline["host_identity"] == {"host_id": 41, "incarnation": 3}
         assert offline["health"]["status"] == "UNKNOWN"
         assert offline["report"] == {"collection_status": "unreachable"}
-        if targets in {"midrun", "uid", "dns", "boot"}:
+        if targets in {"midrun", "uid", "dns", "boot", "filesystem", "backup", "retention"}:
             assert offline["health"]["issues"] == ["Host health collection did not complete"]
     if targets not in {"local", "mixed"}:
         return
@@ -299,3 +299,154 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
     )
     assert host["health"]["status"] == "CRITICAL"
     assert "wrong.example" not in artifact.read_text()
+@pytest.mark.parametrize(("percent", "severity"), [
+    (79, "healthy"), (80, "warning"), (89, "warning"), (90, "critical"),
+])
+def test_capacity_boundaries_and_retention_evidence(percent, severity):
+    from playbooks.filter_plugins.technitium_health import technitium_capacity_report
+
+    report = technitium_capacity_report(
+        {"rc": 0, "stdout": f"blocks free usage inodes free used\n5000 300 {percent}% 2000 500 75%"},
+        [
+            {"item": "/root/backups", "rc": 0, "stdout": "600\t/root/backups"},
+            {"item": "/var/log/technitium/dns", "rc": 1, "stdout": "100\tpartial"},
+        ],
+        {"rc": 0, "stdout": "86400.000\n950400.000"},
+        {"exists": True, "isreg": True, "executable": True},
+        "1970-04-02T00:00:00Z",
+    )
+    assert report["root"]["severity"] == severity
+    assert report["root"]["available_bytes"] == 307200
+    assert report["local_backup_bytes"] == 600
+    assert report["query_log_bytes"] is None
+    assert report["eligible_logs"] == 1
+    assert report["last_successful_retention"] is None
+    assert report["pbs_backup"] == "unknown"
+    assert report["restore_verification"] == "unknown"
+
+
+@pytest.mark.parametrize(("sample", "severity"), [
+    ("1000 500 44% 1000 0 100%", "critical"),
+    ("1000 0 44% 1000 950 5%", "critical"),
+    ("1000 -1 44% 1000 950 5%", "unknown"),
+    ("1000 500 44% 1000 -1 5%", "unknown"),
+    ("1000 500 44% 1000 0 5%", "unknown"),
+    ("1000 1001 44% 1000 950 5%", "unknown"),
+    ("1000 - 44% 1000 0 100%", "critical"),
+    ("1000 150 85% 1000 150 85%", "warning"),
+    ("1000 500 44% 1000 950 5%", "healthy"),
+    ("malformed", "unknown"),
+    ("", "unknown"),
+])
+def test_capacity_reconciles_block_and_inode_evidence(sample, severity):
+    from playbooks.filter_plugins.technitium_health import technitium_capacity_report
+
+    result = technitium_capacity_report(
+        {"rc": 0, "stdout": "header\n" + sample}, [], {}, {}, "2026-11-29T00:00:00Z",
+    )
+    assert result["root"].get("severity", "unknown") == severity
+
+
+class InventoryInt(int):
+    """Represent the integer subclass returned by the Ansible inventory loader."""
+
+
+@pytest.mark.parametrize(("percent", "expected"), [(80, "warning"), (90, "critical")])
+def test_capacity_policy_accepts_inventory_integer_subclasses(percent, expected):
+    from playbooks.filter_plugins.technitium_health import (
+        technitium_capacity_report, technitium_capacity_trend,
+    )
+
+    observed_at = "2026-11-29T00:00:00Z"
+    capacity = technitium_capacity_report(
+        {"rc": 0, "stdout": f"header\n1000 {1000 - 10 * percent} {percent}% 1000 950 5%"},
+        [], {}, {}, observed_at,
+    )
+    policy = {
+        "warning_percent": InventoryInt(80),
+        "critical_percent": InventoryInt(90),
+        "hysteresis_points": InventoryInt(2),
+        "low_free_bytes": InventoryInt(1024),
+        "rapid_growth_bytes_per_hour": InventoryInt(1024),
+    }
+
+    result = technitium_capacity_trend(capacity, "", None, observed_at, policy)
+    assert result["root"]["severity"] == expected
+
+
+@pytest.mark.parametrize("value", [True, False, "80", 80.0, 0, -1, InventoryInt(-1)])
+def test_capacity_policy_rejects_invalid_integer_values(value):
+    from playbooks.filter_plugins.technitium_health import technitium_capacity_trend
+
+    capacity = {"root": {}, "query_log_bytes": None, "local_backup_bytes": None}
+    with pytest.raises(ValueError, match="Invalid Technitium capacity policy: warning_percent"):
+        technitium_capacity_trend(
+            capacity, "", None, "2026-11-29T00:00:00Z", {"warning_percent": value},
+        )
+
+
+def test_capacity_growth_hysteresis_and_deduplication():
+    import json
+    from playbooks.filter_plugins.technitium_health import (
+        technitium_capacity_report, technitium_capacity_trend,
+    )
+
+    binding = {"host_id": "server", "incarnation": 1}
+    policy = {"low_free_bytes": 200_000, "rapid_growth_bytes_per_hour": 30_000}
+
+    def collect(used, free, time, previous=""):
+        report = technitium_capacity_report(
+            {"rc": 0, "stdout": f"header\n1000 {free} {used}% 1000 950 5%"},
+            [], {}, {}, time,
+        )
+        return technitium_capacity_trend(report, previous, binding, time, policy)
+
+    start = "2026-11-29T00:00:00Z"
+    original = collect(90, 100, start)
+    assert original["root"]["severity"] == "critical"
+    assert original["new_alerts"] == ["block_capacity_critical", "low_free_space"]
+
+    def artifact(capacity, time, identity=binding):
+        return json.dumps({"hosts": [{
+            "host_identity": identity, "report": {"observed_at": time, "capacity": capacity},
+        }]})
+
+    previous = artifact(original, start)
+    retained = collect(88, 120, "2026-11-29T01:00:00Z", previous)
+    assert retained["root"]["severity"] == "critical"
+    assert retained["new_alerts"] == []
+    growth = collect(94, 60, "2026-11-29T01:00:00Z", previous)
+    assert growth["growth"]["root_used_bytes"] == 40960
+    assert growth["new_alerts"] == ["rapid_growth_root_used_bytes"]
+    recovered = collect(76, 240, "2026-11-29T01:00:00Z", previous)
+    assert recovered["root"]["severity"] == "healthy"
+    assert recovered["alerts"] == []
+    stale = collect(88, 120, "2026-11-30T01:00:00Z", previous)
+    assert stale["root"]["severity"] == "warning"
+    assert stale["growth"]["root_used_bytes"] is None
+    replaced = collect(88, 120, "2026-11-29T01:00:00Z",
+                       artifact(original, start, {"host_id": "server", "incarnation": 2}))
+    assert replaced["root"]["severity"] == "warning"
+    assert replaced["growth"]["root_used_bytes"] is None
+
+
+def test_retention_drift_and_daily_backup_eligibility_are_independent_of_success():
+    from playbooks.filter_plugins.technitium_health import (
+        technitium_capacity_report, technitium_capacity_trend,
+    )
+
+    observed_at = "2026-11-29T00:00:00Z"
+    report = technitium_capacity_report(
+        {"rc": 0, "stdout": "header\n1000 500 44% 1000 950 5%"},
+        [], {}, {"exists": True, "isreg": True, "executable": True}, observed_at,
+    )
+    report.update(oldest_log_age_days=92, retention_daily_eligible=False,
+                  local_backup_daily_eligible=True)
+    result = technitium_capacity_trend(report, "", None, observed_at, {})
+    assert result["root"]["severity"] == "warning"
+    assert result["alerts"] == [
+        "retention_over_grace_period", "retention_job_not_daily_eligible",
+        "local_backup_job_daily_eligible",
+    ]
+    assert result["last_successful_retention"] is None
+    assert result["pbs_backup"] == "unknown"

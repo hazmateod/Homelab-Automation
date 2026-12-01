@@ -67,6 +67,8 @@ class NotificationService:
         "STORAGE_WARNING",
         "STORAGE_CRITICAL",
         "STORAGE_RECOVERED",
+        "TECHNITIUM_CRITICAL",
+        "TECHNITIUM_RECOVERED",
     }
 
     SEVERITIES = {
