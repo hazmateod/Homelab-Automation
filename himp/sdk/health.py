@@ -184,7 +184,6 @@ class PluginHealthRunner:
         if (
             failure is None and plugin.id == "technitium"
             and os.environ.get("HIMP_TECHNITIUM_DISCORD_ALERTS") == "1"
-            and (tier != "full" or os.getenv("HIMP_TIERED_MONITORING") != "1")
         ):
             from himp.health.technitium_alerts import publish_technitium_alerts
 
@@ -198,6 +197,7 @@ class PluginHealthRunner:
                     {name: binding for name, binding in bindings.items()
                      if current_bindings.get(name) == binding},
                     HostAutomationPolicyRepository().disabled_hosts(),
+                    lock_root=self.REPORT_DIR,
                 )
             except Exception:
                 # Alert errors must not invalidate a successfully published health report.

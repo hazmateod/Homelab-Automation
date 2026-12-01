@@ -12,7 +12,9 @@ from himp.services.health_cards import HealthCardsService
 
 
 @pytest.mark.parametrize("outcome", ["timeout", "failed", "missing", "malformed", "stale", "fresh", "superseded"])
-def test_health_history_only_records_the_current_successful_attempt(monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize("tiered", [False, True])
+def test_health_history_only_records_the_current_successful_attempt(monkeypatch, tmp_path, outcome, tiered):
+    monkeypatch.setenv("HIMP_TIERED_MONITORING", "1" if tiered else "0")
     publish_alerts = Mock()
     monkeypatch.setenv("HIMP_TECHNITIUM_DISCORD_ALERTS", "1")
     monkeypatch.setenv("HIMP_DISCORD_WEBHOOK_URL", "https://example.invalid/webhook")

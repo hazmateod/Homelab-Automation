@@ -115,6 +115,11 @@ def read_tiered_summary(root, members, now):
                 findings[name] = max((findings.get(name, "HEALTHY"), status), key=SEVERITIES.index)
         observed = [entry[1] for entry in rows.values()]
         expires = min(observed) + timedelta(seconds=COMPONENT_TTLS[component]) if observed else None
+        critical_until = max(
+            (rows[name][1] + timedelta(seconds=COMPONENT_TTLS[component])
+             for name, (status, _) in classified.items() if status == "CRITICAL"),
+            default=None,
+        )
         if expires:
             deadlines.append(expires)
         if collected and observed:
@@ -125,6 +130,7 @@ def read_tiered_summary(root, members, now):
             "last_collection": collected,
             "last_observation": max(observed).isoformat() if observed else None,
             "expires_at": expires.isoformat() if expires else None,
+            "critical_until": critical_until.isoformat() if critical_until else None,
         }
         if component == "dns" and state == "current":
             summary["dns_healthy"] = statuses.count("HEALTHY")

@@ -290,3 +290,54 @@ def test_attempt_journal_replaces_samples_and_preserves_grade_after_failure(tmp_
     assert destination.read_text() == "14"
     assert len(journal.all()) == 1
     assert journal.read("technitium")["completed_at"]
+
+
+@pytest.mark.parametrize("tier", ["dns", "capacity"])
+def test_tiered_critical_survives_unrelated_staleness_until_expiry_or_recovery(
+    snapshot, monkeypatch, tier,
+):
+    from integrations.home_assistant.custom_components.blackwatch_health.client import validate
+
+    client, _, db, document, _, full = snapshot
+    monkeypatch.setenv("HIMP_TIERED_MONITORING", "1")
+    full.start("technitium", "later")
+    full.finish("technitium", "later", "timeout")
+    journal = HealthAttempts(full.root / tier)
+    report = document["hosts"][0]["report"]
+    root_usage = report["capacity"]["root"]
+
+    def publish(critical):
+        journal.start("technitium", "critical" if critical else "recovered")
+        observed = datetime.now(UTC)
+        report["observed_at"] = observed.isoformat()
+        document.update(tier=tier, attempt_id="critical" if critical else "recovered")
+        if tier == "dns":
+            report["dns"]["remote_tcp"] = "servfail" if critical else "ok"
+        else:
+            root_usage["severity"] = "critical" if critical else "healthy"
+        candidate = journal.root / "candidate"
+        candidate.write_text(json.dumps(document))
+        journal.finish("technitium", document["attempt_id"], None, candidate,
+                       journal.root / "technitium.json")
+        return observed
+
+    observed = publish(True)
+    response = client.get(PATH, headers=authorization())
+    assert response.status_code == 200
+    assert response.json()["overall_health"] == "CRITICAL"
+    summary = validate(response.content)
+    assert summary["overall_health"] == "CRITICAL"
+    assert summary["components"][tier]["state"] == "current"
+    assert summary["components"]["full"]["state"] == "stale"
+    assert validate(response.content, observed + timedelta(
+        seconds=summary["components"][tier]["ttl_seconds"],
+    ))["overall_health"] == "UNKNOWN"
+
+    publish(False)
+    assert validate(client.get(PATH, headers=authorization()).content)["overall_health"] == "UNKNOWN"
+    publish(True)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE host_identities SET current_incarnation=3")
+    response = client.get(PATH, headers=authorization())
+    assert validate(response.content)["overall_health"] == "UNKNOWN"
+    assert response.json()["components"][tier]["critical_until"] is None

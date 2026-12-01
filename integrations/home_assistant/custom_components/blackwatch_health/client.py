@@ -59,6 +59,9 @@ def _expire_components(data, now):
     components = data["components"]
     if set(components) != set(COMPONENT_TTLS):
         raise ValueError
+    current_critical = False
+    expiry_margin = now + timedelta(seconds=POLL_SECONDS + TIMEOUT_SECONDS)
+    has_attribution = any("critical_until" in component for component in components.values())
     for name, ttl in COMPONENT_TTLS.items():
         component = components[name]
         state = component["state"]
@@ -72,14 +75,25 @@ def _expire_components(data, now):
                 or (state == "current" and (expires is None or observed is None or collected is None))
                 or (expires is not None and (observed is None or expires > observed + timedelta(seconds=ttl)))):
             raise ValueError
-        if expires is not None and expires <= now + timedelta(seconds=POLL_SECONDS + TIMEOUT_SECONDS):
+        critical_until = _timestamp(component.get("critical_until"))
+        if critical_until is not None:
+            if (state not in {"current", "incomplete"} or observed is None or expires is None
+                    or not expires <= critical_until <= observed + timedelta(seconds=ttl)):
+                raise ValueError
+            current_critical |= critical_until > expiry_margin
+        if expires is not None and expires <= expiry_margin:
             component["state"] = "stale"
         if component["state"] != "current":
             for field in COMPONENT_FIELDS[name]:
                 data[field] = "UNKNOWN" if field == "pbs_health" else None
-    if any(component["state"] != "current" for component in components.values()):
-        data.update(overall_health="UNKNOWN", freshness="incomplete",
-                    active_warning=None, active_critical=None)
+    incomplete = any(component["state"] != "current" for component in components.values())
+    if current_critical:
+        if data["overall_health"] != "CRITICAL":
+            raise ValueError
+    elif incomplete or (has_attribution and data["overall_health"] == "CRITICAL"):
+        data["overall_health"] = "UNKNOWN"
+    if incomplete or data["overall_health"] == "UNKNOWN":
+        data.update(freshness="incomplete", active_warning=None, active_critical=None)
 
 
 def validate(payload, now=None):
