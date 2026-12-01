@@ -165,6 +165,7 @@ def attach_pbs(document, current_bindings, config, *, fetch=snapshots, now=None)
                 evidence["reason"] = "ambiguous_binding"
                 continue
             evidence.update(classify(binding, fetch(binding, config["servers"][binding["server"]], deadline), now))
+            evidence.update(warning_hours=binding["warning_hours"], critical_hours=binding["critical_hours"])
             evidence["scope"] = {key: binding[key] for key in SCOPE_FIELDS}
         except EvidenceUnavailable as error:
             evidence["reason"] = str(error)

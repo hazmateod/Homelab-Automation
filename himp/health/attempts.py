@@ -19,15 +19,22 @@ class HealthAttempts:
                 timestamp TEXT NOT NULL, status TEXT NOT NULL, failure_category TEXT
             )
         """)
+        if "completed_at" not in {row["name"] for row in connection.execute("PRAGMA table_info(attempts)")}:
+            try:
+                connection.execute("ALTER TABLE attempts ADD COLUMN completed_at TEXT")
+            except sqlite3.OperationalError:
+                if "completed_at" not in {row["name"] for row in connection.execute("PRAGMA table_info(attempts)")}:
+                    connection.close()
+                    raise
         return connection
 
     def start(self, plugin, attempt_id):
         self.root.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
             connection.execute("""
-                INSERT INTO attempts VALUES (?, ?, ?, 'running', NULL)
+                INSERT INTO attempts (plugin, attempt_id, timestamp, status, failure_category) VALUES (?, ?, ?, 'running', NULL)
                 ON CONFLICT(plugin) DO UPDATE SET attempt_id=excluded.attempt_id,
-                    timestamp=excluded.timestamp, status='running', failure_category=NULL
+                    timestamp=excluded.timestamp, status='running', failure_category=NULL, completed_at=NULL
             """, (plugin, attempt_id, datetime.now(UTC).isoformat()))
 
     def finish(self, plugin, attempt_id, failure, artifact=None, destination=None):
@@ -44,8 +51,8 @@ class HealthAttempts:
                 except OSError:
                     failure = "publication_failed"
             connection.execute("""
-                UPDATE attempts SET status=?, failure_category=? WHERE plugin=?
-            """, ("failed" if failure else "succeeded", failure, plugin))
+                UPDATE attempts SET status=?, failure_category=?, completed_at=? WHERE plugin=?
+            """, ("failed" if failure else "succeeded", failure, datetime.now(UTC).isoformat(), plugin))
             return failure
 
     def read(self, plugin):

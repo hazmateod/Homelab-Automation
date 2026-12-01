@@ -41,6 +41,7 @@ def test_delivery(tmp_path, monkeypatch, condition):
     notifications = NotificationRepository(database=database)
     deliveries = NotificationDeliveryRepository(database=database)
     attempts = HealthAttempts(tmp_path)
+    fast = HealthAttempts(tmp_path / "fast")
     identity = {"host_id": "synthetic-resolver", "incarnation": 1}
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as endpoint:
@@ -53,12 +54,12 @@ def test_delivery(tmp_path, monkeypatch, condition):
             ))
             monkeypatch.setattr(technitium_alerts, "NotificationService", lambda: service)
 
-            def observe(report, attempt):
-                attempts.start("technitium", attempt)
-                attempts.finish("technitium", attempt, None)
-                technitium_alerts.publish_technitium_alerts(attempts, {
+            def observe(report, attempt, journal=attempts):
+                journal.start("technitium", attempt)
+                journal.finish("technitium", attempt, None)
+                technitium_alerts.publish_technitium_alerts(journal, {
                     "attempt_id": attempt, "hosts": [{"hostname": "fixture", "host_identity": identity, "report": report}],
-                }, {"fixture": identity}, ())
+                }, {"fixture": identity}, (), lock_root=tmp_path)
 
             if condition == "dns":
                 critical = {"dns": {"remote_tcp": "servfail"}}
@@ -69,7 +70,7 @@ def test_delivery(tmp_path, monkeypatch, condition):
                 recovered = {"capacity": {"root": {f"{condition}_policy_severity": "healthy", available: 100}}}
 
             key = f"TECHNITIUM_CRITICAL:synthetic-resolver:1:{condition}"
-            observe(critical, "critical")
+            observe(critical, "critical", fast)
             assert len(posts) == 1
             assert notifications.active_for_deduplication(key)
             observe(critical, "duplicate")
@@ -78,7 +79,7 @@ def test_delivery(tmp_path, monkeypatch, condition):
             assert len(posts) == 1
             assert notifications.active_for_deduplication(key)
             observe(recovered, "recovered")
-            observe(recovered, "repeat-recovered")
+            observe(recovered, "repeat-recovered", fast)
             assert len(posts) == 2
             assert notifications.active_for_deduplication(key) is None
             assert [post["embeds"][0]["fields"][0]["value"] for post in posts] == ["CRITICAL", "RECOVERY"]

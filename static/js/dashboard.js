@@ -1581,7 +1581,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         timeGroup.classList.toggle(
             "d-none",
-            value === "manual"
+            value === "manual" || value.startsWith("every_")
         );
 
         dayGroup.classList.toggle(
@@ -1671,7 +1671,7 @@ document.addEventListener("DOMContentLoaded", () => {
             enabled: enabled.value === "true",
             frequency: selectedFrequency,
             schedule_time:
-                selectedFrequency === "manual"
+                selectedFrequency === "manual" || selectedFrequency.startsWith("every_")
                     ? null
                     : scheduleTime.value,
             day_of_week:

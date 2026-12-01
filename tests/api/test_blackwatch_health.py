@@ -218,3 +218,126 @@ def test_database_unavailable_and_recovers(snapshot, monkeypatch, caplog):
     assert response.json()["overall_health"] == "UNAVAILABLE"
     assert "secret" not in response.text + caplog.text
     assert client.get(PATH, headers=authorization()).status_code == 200
+
+
+def test_tiered_mixed_age_invalidation_and_recovery(snapshot, monkeypatch):
+    from integrations.home_assistant.custom_components.blackwatch_health.client import validate
+
+    client, _, db, document, _, full = snapshot
+    monkeypatch.setenv("HIMP_TIERED_MONITORING", "1")
+
+    def publish_tier(tier, failure=None):
+        journal = HealthAttempts(full.root / tier)
+        journal.start("technitium", tier)
+        document["attempt_id"] = tier
+        document["tier"] = tier
+        document["hosts"][0]["report"]["observed_at"] = datetime.now(UTC).isoformat()
+        artifact = journal.root / "candidate"
+        artifact.write_text(json.dumps(document))
+        journal.finish("technitium", tier, failure, artifact if not failure else None,
+                       journal.root / "technitium.json")
+
+    def read():
+        response = client.get(PATH, headers=authorization())
+        assert response.status_code == 200, response.text
+        return validate(response.content)
+
+    publish_tier("dns")
+    publish_tier("capacity")
+    assert read()["overall_health"] == "HEALTHY"
+    publish_tier("dns", "timeout")
+    data = read()
+    assert data["overall_health"] == "UNKNOWN"
+    assert data["components"]["dns"]["state"] == "stale"
+    assert data["components"]["capacity"]["state"] == "current"
+    assert data["disk_highest_percent"] == 52
+    assert data["dns_probes_successful"] is None
+    publish_tier("dns")
+    assert read()["overall_health"] == "HEALTHY"
+    aged = evidence.read_blackwatch_health(full.root, datetime.now(UTC) + timedelta(minutes=11))
+    assert aged["components"]["dns"]["state"] == "stale"
+    assert aged["components"]["capacity"]["state"] == "current"
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE host_identities SET current_incarnation=3")
+    assert read()["overall_health"] == "UNKNOWN"
+
+
+def test_tier_runner_excludes_full_and_partial_launches(tmp_path, monkeypatch):
+    from fcntl import LOCK_EX, flock
+    from himp.sdk.health import PluginHealthRunner
+
+    runner = PluginHealthRunner()
+    monkeypatch.setattr(runner, "REPORT_DIR", tmp_path)
+    with (tmp_path / ".technitium-fleet.lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        for tier in ("full", "dns", "capacity"):
+            result = runner.health("technitium", timeout=1, tier=tier)
+            assert not result.success
+            assert "already running" in result.warnings[0]
+    assert not (tmp_path / ".attempts.sqlite3").exists()
+
+
+def test_attempt_journal_replaces_samples_and_preserves_grade_after_failure(tmp_path):
+    journal = HealthAttempts(tmp_path)
+    destination = tmp_path / "technitium.json"
+    for i in range(15):
+        journal.start("technitium", str(i))
+        candidate = tmp_path / "candidate"
+        candidate.write_text(str(i))
+        assert journal.finish("technitium", str(i), None, candidate, destination) is None
+    journal.start("technitium", "failed")
+    assert journal.finish("technitium", "failed", "timeout") == "timeout"
+    assert destination.read_text() == "14"
+    assert len(journal.all()) == 1
+    assert journal.read("technitium")["completed_at"]
+
+
+@pytest.mark.parametrize("tier", ["dns", "capacity"])
+def test_tiered_critical_survives_unrelated_staleness_until_expiry_or_recovery(
+    snapshot, monkeypatch, tier,
+):
+    from integrations.home_assistant.custom_components.blackwatch_health.client import validate
+
+    client, _, db, document, _, full = snapshot
+    monkeypatch.setenv("HIMP_TIERED_MONITORING", "1")
+    full.start("technitium", "later")
+    full.finish("technitium", "later", "timeout")
+    journal = HealthAttempts(full.root / tier)
+    report = document["hosts"][0]["report"]
+    root_usage = report["capacity"]["root"]
+
+    def publish(critical):
+        journal.start("technitium", "critical" if critical else "recovered")
+        observed = datetime.now(UTC)
+        report["observed_at"] = observed.isoformat()
+        document.update(tier=tier, attempt_id="critical" if critical else "recovered")
+        if tier == "dns":
+            report["dns"]["remote_tcp"] = "servfail" if critical else "ok"
+        else:
+            root_usage["severity"] = "critical" if critical else "healthy"
+        candidate = journal.root / "candidate"
+        candidate.write_text(json.dumps(document))
+        journal.finish("technitium", document["attempt_id"], None, candidate,
+                       journal.root / "technitium.json")
+        return observed
+
+    observed = publish(True)
+    response = client.get(PATH, headers=authorization())
+    assert response.status_code == 200
+    assert response.json()["overall_health"] == "CRITICAL"
+    summary = validate(response.content)
+    assert summary["overall_health"] == "CRITICAL"
+    assert summary["components"][tier]["state"] == "current"
+    assert summary["components"]["full"]["state"] == "stale"
+    assert validate(response.content, observed + timedelta(
+        seconds=summary["components"][tier]["ttl_seconds"],
+    ))["overall_health"] == "UNKNOWN"
+
+    publish(False)
+    assert validate(client.get(PATH, headers=authorization()).content)["overall_health"] == "UNKNOWN"
+    publish(True)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE host_identities SET current_incarnation=3")
+    response = client.get(PATH, headers=authorization())
+    assert validate(response.content)["overall_health"] == "UNKNOWN"
+    assert response.json()["components"][tier]["critical_until"] is None

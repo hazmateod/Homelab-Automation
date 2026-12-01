@@ -5,7 +5,7 @@ Provides HIMP automation schedule configuration,
 validation, and due-task evaluation.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from himp.database.automation_executions import (
     AutomationExecutionRepository,
@@ -19,7 +19,9 @@ class SchedulerService:
     decision operations.
     """
 
+    INTERVALS = {"every_5_minutes": 5, "every_30_minutes": 30, "every_4_hours": 240}
     FREQUENCIES = {
+        *INTERVALS,
         "manual",
         "hourly",
         "daily",
@@ -214,6 +216,19 @@ class SchedulerService:
             tzinfo=None,
         )
 
+    def _interval_deadline(self, schedule):
+        last_run = schedule["last_run"]
+        if isinstance(last_run, str):
+            try:
+                last_run = datetime.fromisoformat(last_run)
+            except ValueError:
+                return None
+        if last_run is None:
+            return None
+        if last_run.tzinfo is None:
+            last_run = last_run.replace(tzinfo=UTC)
+        return last_run.astimezone(UTC) + timedelta(minutes=self.INTERVALS[schedule["frequency"]])
+
     def due(
         self,
         schedule,
@@ -229,6 +244,10 @@ class SchedulerService:
 
         if now is None:
             now = datetime.now()
+
+        if frequency in self.INTERVALS:
+            deadline = self._interval_deadline(schedule)
+            return deadline is None or deadline <= now.astimezone(UTC)
 
         schedule_time = schedule["schedule_time"]
 
@@ -272,7 +291,6 @@ class SchedulerService:
                 microsecond=0,
             )
 
-            from datetime import timedelta
 
             occurrence = occurrence - timedelta(
                 days=days_since_schedule,
@@ -345,7 +363,6 @@ class SchedulerService:
                 - schedule["day_of_week"]
             ) % 7
 
-            from datetime import timedelta
 
             last_occurrence = (
                 last_occurrence
@@ -399,6 +416,10 @@ class SchedulerService:
         if now is None:
             now = datetime.now()
 
+        if frequency in self.INTERVALS:
+            deadline = self._interval_deadline(schedule) or now
+            return deadline.astimezone().replace(tzinfo=None)
+
         schedule_time = schedule["schedule_time"]
 
         if schedule_time is None:
@@ -422,7 +443,6 @@ class SchedulerService:
                 )
 
                 if candidate.hour == 0:
-                    from datetime import timedelta
 
                     candidate = candidate + timedelta(
                         days=1,
@@ -439,7 +459,6 @@ class SchedulerService:
             )
 
             if candidate <= now:
-                from datetime import timedelta
 
                 candidate = candidate + timedelta(
                     days=1,
@@ -464,7 +483,6 @@ class SchedulerService:
                 microsecond=0,
             )
 
-            from datetime import timedelta
 
             candidate = candidate + timedelta(
                 days=days_ahead,
@@ -479,7 +497,6 @@ class SchedulerService:
 
         if frequency == "monthly":
             from calendar import monthrange
-            from datetime import timedelta
 
             day = schedule["day_of_month"]
 
@@ -548,10 +565,10 @@ class SchedulerService:
         frequency,
         schedule_time,
     ):
-        if frequency == "manual":
+        if frequency == "manual" or frequency in self.INTERVALS:
             if schedule_time is not None:
                 raise ValueError(
-                    "Manual schedules cannot specify a time"
+                    "Manual and interval schedules cannot specify a time"
                 )
 
             return

@@ -171,7 +171,7 @@ def test_restart_evidence_boundaries(count, definition, minutes, expected):
     assert technitium_restart_warning(result) is (expected is not None and expected >= 3)
 
 
-@pytest.mark.parametrize("targets", ["local", "mixed", "unreachable", "midrun", "uid", "dns", "boot", "filesystem", "backup", "retention", "blocked"])
+@pytest.mark.parametrize("targets", ["local", "mixed", "unreachable", "midrun", "uid", "dns", "boot", "filesystem", "backup", "retention", "blocked", "dns_tier", "capacity_tier"])
 def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
     import json
     import os
@@ -237,6 +237,8 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
     )
     hosts = {
         "local": [local_host],
+        "dns_tier": [local_host],
+        "capacity_tier": [local_host],
         "blocked": [local_host, unreachable_host],
         "mixed": [local_host, unreachable_host],
         "unreachable": [unreachable_host],
@@ -253,6 +255,7 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
             ansible, "-i", str(inventory), str(playbooks / "run_health.yml"),
             "-e", json.dumps({
                 "plugin": "technitium",
+                "himp_technitium_tier": targets.removesuffix("_tier") if targets.endswith("_tier") else "full",
                 "inventory_group": "technitium",
                 "technitium_probe_name": "probe.example",
                 "technitium_probe_address": "192.0.2.1",
@@ -277,6 +280,20 @@ def test_health_playbook_records_current_host_outcomes(tmp_path, targets):
     assert process.returncode == 0, process.stdout + process.stderr
     rows = {row["hostname"]: row for row in json.loads(artifact.read_text())["hosts"]}
     assert set(rows) == {host.split()[0] for host in hosts}
+    if targets.endswith("_tier"):
+        document = json.loads(artifact.read_text())
+        assert document["tier"] == targets.removesuffix("_tier")
+        report = rows["fixture"]["report"]
+        assert report["observed_at"]
+        if targets == "dns_tier":
+            assert set(report["dns"]) == {"local_udp", "local_tcp", "remote_udp", "remote_tcp"}
+            assert "capacity" not in report
+            assert "Read root filesystem" not in process.stdout
+        else:
+            assert "dns" not in report
+            assert "used_inode_percent" in report["capacity"]["root"]
+            assert report["capacity"]["query_log_bytes"] is None
+        return
     if targets == "blocked":
         assert rows["fixture"]["report"]["collection_status"] == "unverified"
         assert rows["offline"]["report"]["collection_status"] == "disabled"

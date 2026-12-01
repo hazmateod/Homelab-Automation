@@ -172,8 +172,9 @@ class OperationalDispatcher:
                 "result": result,
             }
 
-        result = self.automation.run(
-            task_id
-        )
+        if task_id in {"technitium_dns", "technitium_capacity"}:
+            return self.automation.run(task_id, scheduled_monitoring=True)
+
+        result = self.automation.run(task_id)
 
         return result

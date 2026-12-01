@@ -42,9 +42,9 @@ def conditions(evidence):
             yield resource, False, f"Root filesystem {label} are below critical utilization."
 
 
-def publish_technitium_alerts(attempts, document, bindings, disabled):
+def publish_technitium_alerts(attempts, document, bindings, disabled, *, lock_root=None):
     # Serialize the active-event lookup, publication, and recovery across runner processes.
-    with (attempts.root / ".technitium-alerts.lock").open("a") as lock:
+    with ((lock_root or attempts.root) / ".technitium-alerts.lock").open("a") as lock:
         flock(lock, LOCK_EX)
         attempt = attempts.all().get("technitium", {})
         if attempt.get("status") != "succeeded" or attempt.get("attempt_id") != document["attempt_id"]:
@@ -59,7 +59,10 @@ def publish_technitium_alerts(attempts, document, bindings, disabled):
             identity = {key: binding[key] for key in ("host_id", "incarnation")}
             if row.get("host_identity") != identity:
                 continue
-            for condition, critical, message in conditions(row.get("report", {})):
+            evidence = row.get("report", {})
+            if evidence.get("collection_status"):
+                continue
+            for condition, critical, message in conditions(evidence):
                 source = f'{identity["host_id"]}:{identity["incarnation"]}:{condition}'
                 correlation = f"technitium:{source}"
                 deduplication = f"TECHNITIUM_CRITICAL:{source}"

@@ -2,6 +2,8 @@
 Health Service.
 """
 
+import os
+
 from himp.health.models import (
     HealthCheckResult,
     HealthStatus,
@@ -42,9 +44,15 @@ class HealthService:
         timeout=None,
     ):
 
-        return self.runner.health_all(
-            timeout=timeout,
-        )
+        executions = self.runner.health_all(timeout=timeout)
+        if os.getenv("HIMP_TIERED_MONITORING") == "1":
+            for execution in executions:
+                if execution.success and getattr(execution, "health_attempt_id", None):
+                    report = self.repository.plugin(execution.plugin)
+                    if (report is not None
+                            and report.metadata.data.get("attempt_id") == execution.health_attempt_id):
+                        self.history.record(report)
+        return executions
 
     def execution(self, name):
 

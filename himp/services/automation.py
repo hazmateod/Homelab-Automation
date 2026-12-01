@@ -9,6 +9,7 @@ Provides HIMP automation task definitions and execution.
 """
 
 import logging
+import os
 import time
 
 from dataclasses import asdict, is_dataclass
@@ -163,6 +164,22 @@ class AutomationService:
         )
 
         self.tasks = [
+            *(
+                {
+                    "id": f"technitium_{tier}",
+                    "name": f"Technitium {tier}",
+                    "description": f"Collect verified Technitium {tier} evidence.",
+                    "enabled": True,
+                    "schedule": interval,
+                    "timeout_seconds": 180,
+                    "retry_attempts": 1,
+                    "retry_delay_seconds": 0,
+                    "risk_level": "read_only",
+                }
+                for tier, interval in (("dns", "every_5_minutes"),
+                                       ("capacity", "every_30_minutes"))
+                if os.getenv("HIMP_TIERED_MONITORING") == "1"
+            ),
             {
                 "id": "health_check",
                 "name": "Health Check",
@@ -814,6 +831,12 @@ class AutomationService:
                 timeout=timeout,
             )
 
+        if task_id in {"technitium_dns", "technitium_capacity"}:
+            execution = self.health.runner.health(
+                "technitium", timeout=timeout, tier=task_id.removeprefix("technitium_"),
+            )
+            return {"success": execution.success}
+
         if task_id == "health_check":
 
             if self.health is None:
@@ -1088,8 +1111,10 @@ class AutomationService:
         retry_source_workflow_execution_id=None,
         *,
         expected_target_plan_id=None,
+        scheduled_monitoring=False,
     ):
 
+        latest_only = scheduled_monitoring and task_id in {"technitium_dns", "technitium_capacity"}
         policy = self.validate_execution_policy(
             task_id,
             confirmed=confirmed,
@@ -1128,7 +1153,8 @@ class AutomationService:
                 f"Automation task is already running: {task_id}"
             )
 
-        logger.info(
+        logger.log(
+            logging.DEBUG if latest_only else logging.INFO,
             "Automation execution started: %s",
             task_id,
         )
@@ -1225,7 +1251,7 @@ class AutomationService:
                         "result": result,
                     }
 
-                    execution_id = self.execution_repository.save(
+                    execution_id = None if latest_only else self.execution_repository.save(
                         task_id=task_id,
                         success=success,
                         elapsed=attempt_elapsed,
@@ -1326,7 +1352,7 @@ class AutomationService:
                         "result": failure_result,
                     }
 
-                    execution_id = self.execution_repository.save(
+                    execution_id = None if latest_only else self.execution_repository.save(
                         task_id=task_id,
                         success=False,
                         elapsed=attempt_elapsed,

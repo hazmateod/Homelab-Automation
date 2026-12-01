@@ -46,12 +46,63 @@ def _timestamp(value):
     return parsed.astimezone(UTC)
 
 
+COMPONENT_TTLS = {"dns": 600, "capacity": 18000, "full": 18000, "pbs": 18000}
+COMPONENT_FIELDS = {
+    "dns": ("dns_healthy", "dns_probes_successful"),
+    "capacity": ("disk_highest_percent",),
+    "pbs": ("pbs_health",),
+    "full": (),
+}
+
+
+def _expire_components(data, now):
+    components = data["components"]
+    if set(components) != set(COMPONENT_TTLS):
+        raise ValueError
+    current_critical = False
+    expiry_margin = now + timedelta(seconds=POLL_SECONDS + TIMEOUT_SECONDS)
+    has_attribution = any("critical_until" in component for component in components.values())
+    for name, ttl in COMPONENT_TTLS.items():
+        component = components[name]
+        state = component["state"]
+        observed = _timestamp(component["last_observation"])
+        collected = _timestamp(component["last_collection"])
+        expires = _timestamp(component["expires_at"])
+        if (component["ttl_seconds"] != ttl
+                or state not in {"current", "missing", "stale", "incomplete"}
+                or (observed is not None and observed > now)
+                or (collected is not None and collected > now)
+                or (state == "current" and (expires is None or observed is None or collected is None))
+                or (expires is not None and (observed is None or expires > observed + timedelta(seconds=ttl)))):
+            raise ValueError
+        critical_until = _timestamp(component.get("critical_until"))
+        if critical_until is not None:
+            if (state not in {"current", "incomplete"} or observed is None or expires is None
+                    or not expires <= critical_until <= observed + timedelta(seconds=ttl)):
+                raise ValueError
+            current_critical |= critical_until > expiry_margin
+        if expires is not None and expires <= expiry_margin:
+            component["state"] = "stale"
+        if component["state"] != "current":
+            for field in COMPONENT_FIELDS[name]:
+                data[field] = "UNKNOWN" if field == "pbs_health" else None
+    incomplete = any(component["state"] != "current" for component in components.values())
+    if current_critical:
+        if data["overall_health"] != "CRITICAL":
+            raise ValueError
+    elif incomplete or (has_attribution and data["overall_health"] == "CRITICAL"):
+        data["overall_health"] = "UNKNOWN"
+    if incomplete or data["overall_health"] == "UNKNOWN":
+        data.update(freshness="incomplete", active_warning=None, active_critical=None)
+
+
 def validate(payload, now=None):
     now = now or datetime.now(UTC)
     try:
         data = json.loads(payload)
-        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+        if type(data["schema_version"]) is not int or data["schema_version"] not in (1, 2):
             raise ValueError
+        tiered = data["schema_version"] == 2
         freshness = data["freshness"]
         overall = data["overall_health"]
         if freshness not in {"current", "missing", "stale", "incomplete"} or overall not in HEALTH:
@@ -81,7 +132,7 @@ def validate(payload, now=None):
         expires = _timestamp(data["evidence_expires_at"])
         if updated is not None and updated > now:
             raise ValueError
-        if expires is not None and (updated is None or expires > updated + timedelta(seconds=900)):
+        if not tiered and expires is not None and (updated is None or expires > updated + timedelta(seconds=900)):
             raise ValueError
         if freshness == "current" and (
             not hosts or expires is None or updated is None or disk is None
@@ -95,7 +146,9 @@ def validate(payload, now=None):
             or data["dns_healthy"] != hosts or data["dns_probes_successful"] != probes
         ):
             raise ValueError
-        if freshness in {"missing", "stale"} or expires is None or expires <= now + timedelta(
+        if tiered:
+            _expire_components(data, now)
+        elif freshness in {"missing", "stale"} or expires is None or expires <= now + timedelta(
             seconds=POLL_SECONDS + TIMEOUT_SECONDS
         ):
             # Retire the sample before it can cross its TTL between polls.

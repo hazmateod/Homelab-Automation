@@ -54,6 +54,7 @@
 
     - name: Gather host facts and preserve unreachable targets for reporting
       ansible.builtin.setup:
+        gather_subset: "{{ ['!all', '!min'] if (himp_technitium_tier | default('full')) != 'full' else ['all'] }}"
       when: not (health_target_blocked | bool)
       register: health_setup
       ignore_unreachable: true
@@ -90,6 +91,7 @@
             homelab_plugin: "{{ plugin }}"
 
         - name: Execute plugin discovery
+          when: plugin != "technitium" or (himp_technitium_tier | default("full")) != "capacity"
           ansible.builtin.include_tasks:
             file: "../plugins/{{ plugin }}/tasks/discovery.yml"
 
@@ -131,6 +133,7 @@
         aggregated_health:
           plugin: "{{ plugin }}"
           inventory_group: "{{ inventory_group }}"
+          tier: "{{ himp_technitium_tier | default('full') if plugin == 'technitium' else 'full' }}"
           attempt_id: "{{ himp_health_attempt_id | default(none) }}"
           hosts: >-
             {{

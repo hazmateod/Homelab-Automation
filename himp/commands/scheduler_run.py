@@ -5,6 +5,9 @@ Evaluates recurring HIMP automation schedules and one-time approved
 remediation schedules through the existing scheduler process.
 """
 
+from fcntl import LOCK_EX, LOCK_NB, flock
+import os
+from pathlib import Path
 import sys
 from datetime import datetime, timezone
 
@@ -109,6 +112,19 @@ def _run_vulnerability_ingest():
 
 
 def run(args):
+    if os.getenv("HIMP_TIERED_MONITORING") != "1":
+        return _run(args)
+    root = Path("reports/health")
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".scheduler.lock").open("a") as lock:
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            return 0
+        return _run(args)
+
+
+def _run(args):
     try:
         himp = HIMP()
 
@@ -164,6 +180,10 @@ def run(args):
             )
         )
 
+        tiered = os.getenv("HIMP_TIERED_MONITORING") == "1"
+        if tiered and not due_tasks and not due_remediations:
+            return 0
+
         print(
             f"Scheduler evaluation time: "
             f"{now.isoformat()}"
@@ -198,11 +218,10 @@ def run(args):
                 "task_id"
             ]
 
-            print()
-
-            print(
-                f"=== RUNNING {task_id} ==="
-            )
+            latest_only = tiered and task_id in {"technitium_dns", "technitium_capacity"}
+            if not latest_only:
+                print()
+                print(f"=== RUNNING {task_id} ===")
 
             maintenance_window = (
                 maintenance_windows.blocking_window(
@@ -293,6 +312,9 @@ def run(args):
                 scheduler.record_run(
                     task_id
                 )
+
+                if latest_only:
+                    continue
 
                 print(
                     "Automation task completed "
