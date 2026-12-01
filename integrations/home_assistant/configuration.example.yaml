@@ -1,0 +1,4 @@
+sensor:
+  - platform: blackwatch_health
+    origin: https://himp-dev.server.arpa
+    token: !secret himp_blackwatch_token

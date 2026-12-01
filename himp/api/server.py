@@ -32,6 +32,7 @@ async def application_lifespan(_app):
 
 
 from himp.api.auth import router as auth_router
+from himp.api.blackwatch_health import router as blackwatch_health_router
 from himp.api.dependencies import require_admin, require_page_admin, require_page_session, require_session
 from himp.api.dashboard import router as dashboard_router
 from himp.api.discovery import router as discovery_router
@@ -81,6 +82,8 @@ app = FastAPI(
     lifespan=application_lifespan,
 )
 
+
+app.include_router(blackwatch_health_router)
 
 @app.exception_handler(InventoryBusyError)
 async def inventory_busy_handler(request: Request, error: InventoryBusyError):

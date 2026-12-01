@@ -40,7 +40,9 @@ class HealthArtifactParser:
             "r",
             encoding="utf-8",
         ) as f:
-            data = json.load(f)
+            return self.parse_document(json.load(f), path.stem)
+
+    def parse_document(self, data, plugin_name):
 
 
         #
@@ -110,7 +112,7 @@ class HealthArtifactParser:
 
                                 plugin=data.get(
                                     "plugin",
-                                    path.stem
+                                    plugin_name
                                 ),
 
                                 check="health",
@@ -146,7 +148,7 @@ class HealthArtifactParser:
 
                     plugin=data.get(
                         "plugin",
-                        path.stem
+                        plugin_name
                     ),
 
                     status=status,

@@ -1,0 +1,8 @@
+{
+  "domain": "blackwatch_health",
+  "name": "BlackWatch HIMP Health",
+  "dependencies": ["network"],
+  "documentation": "https://github.com/hazmateod/Homelab-Automation/issues/14",
+  "iot_class": "local_polling",
+  "version": "1.0.0"
+}
