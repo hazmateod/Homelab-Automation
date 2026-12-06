@@ -16,7 +16,7 @@ inventory_group: manifesttest
 
 supports:
   discovery: true
-  health: true
+  health: false
   reporting: true
 
 artifacts: []
