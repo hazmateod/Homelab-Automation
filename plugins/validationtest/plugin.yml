@@ -16,7 +16,7 @@ inventory_group: validationtest
 
 supports:
   discovery: true
-  health: true
+  health: false
   reporting: true
 
 artifacts: []
